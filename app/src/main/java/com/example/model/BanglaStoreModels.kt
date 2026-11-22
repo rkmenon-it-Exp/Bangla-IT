@@ -104,6 +104,62 @@ enum class AlertDeliveryMode(val key: String) {
     }
 }
 
+enum class AlertAudioMode(val key: String, val labelBn: String) {
+    SOUND_ONLY("sound_only", "শুধু সাউন্ড"),
+    VOICE_ONLY("voice_only", "শুধু ভয়েস"),
+    SOUND_AND_VOICE("sound_and_voice", "সাউন্ড + ভয়েস"),
+    MUTE("mute", "মিউট (কোনো অডিও নয়)");
+
+    companion object {
+        fun fromKeyOrFlags(
+            raw: String?,
+            soundEnabled: Boolean? = null,
+            voiceEnabled: Boolean? = null
+        ): AlertAudioMode {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            if (normalized.isNotBlank()) {
+                return when (normalized) {
+                    "sound_only", "sound", "chime", "chime_only", "ringtone" -> SOUND_ONLY
+                    "voice_only", "voice", "tts", "tts_only", "speech", "speech_only" -> VOICE_ONLY
+                    "sound_and_voice", "both", "sound_voice", "all" -> SOUND_AND_VOICE
+                    "mute", "muted", "none", "off", "silent" -> MUTE
+                    else -> entries.firstOrNull { it.key.equals(normalized, ignoreCase = true) }
+                        ?: SOUND_AND_VOICE
+                }
+            }
+            if (soundEnabled != null || voiceEnabled != null) {
+                val s = soundEnabled ?: true
+                val v = voiceEnabled ?: true
+                return when {
+                    s && v -> SOUND_AND_VOICE
+                    s && !v -> SOUND_ONLY
+                    !s && v -> VOICE_ONLY
+                    else -> MUTE
+                }
+            }
+            return SOUND_AND_VOICE
+        }
+    }
+}
+
+enum class SilentModeBehavior(val key: String, val labelBn: String) {
+    VIBRATE_ONLY("vibrate_only", "সাইলেন্টে শুধু ভাইব্রেশন"),
+    SOUND_ONLY("sound_only", "সাইলেন্টে শুধু সাউন্ড/ভয়েস"),
+    VIBRATE_AND_SOUND("vibrate_and_sound", "সাইলেন্টে ভাইব্রেশন + সাউন্ড");
+
+    companion object {
+        fun fromKey(raw: String?): SilentModeBehavior {
+            return when (raw?.trim()?.lowercase()) {
+                "vibrate_only", "vibrate", "vibration_only", "only_vibrate", "only_vibration" -> VIBRATE_ONLY
+                "sound_only", "sound", "audio_only", "only_sound", "sound_no_vibrate" -> SOUND_ONLY
+                "vibrate_and_sound", "sound_and_vibrate", "both", "vibrate_sound", "all" -> VIBRATE_AND_SOUND
+                else -> entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) }
+                    ?: VIBRATE_AND_SOUND
+            }
+        }
+    }
+}
+
 enum class TaskRefreshMode(val key: String) {
     VERSION_AND_EVENTS("version_and_events"),
     EVENTS_ONLY("events_only"),
@@ -166,6 +222,9 @@ data class RemoteControlSettings(
     val bottomTabs: List<RemoteBottomTab> = defaultBottomTabs(),
     val notificationsEnabled: Boolean = true,
     val alertDeliveryMode: AlertDeliveryMode = AlertDeliveryMode.POPUP_SOUND,
+    val alertAudioMode: AlertAudioMode = AlertAudioMode.SOUND_AND_VOICE,
+    val silentModeBehavior: SilentModeBehavior = SilentModeBehavior.VIBRATE_AND_SOUND,
+    val voiceLanguage: String = "bn-BD",
     val syncIntervalSeconds: Int = 30,
     val backgroundSyncEnabled: Boolean = true,
     val allowedEventTypes: List<String> = emptyList(),
@@ -191,7 +250,10 @@ data class StoreNotification(
     val targetUserId: String = "",
     val targetUrl: String = DEFAULT_BASE_URL,
     val timestampMillis: Long = System.currentTimeMillis(),
-    val isRead: Boolean = false
+    val isRead: Boolean = false,
+    val voiceText: String = "",
+    val audioModeOverride: AlertAudioMode? = null,
+    val silentModeBehaviorOverride: SilentModeBehavior? = null
 )
 
 data class LocationSnapshot(

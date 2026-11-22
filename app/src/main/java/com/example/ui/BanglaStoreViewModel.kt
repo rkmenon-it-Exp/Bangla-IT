@@ -459,6 +459,9 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
                         context = getApplication(),
                         notification = finalNotif,
                         deliveryMode = remoteControl.alertDeliveryMode,
+                        audioMode = finalNotif.audioModeOverride ?: remoteControl.alertAudioMode,
+                        silentModeBehavior = finalNotif.silentModeBehaviorOverride ?: remoteControl.silentModeBehavior,
+                        voiceLanguage = remoteControl.voiceLanguage,
                         currentRole = config.userRole
                     )
                     _snackbarMessages.tryEmit(finalNotif.title)

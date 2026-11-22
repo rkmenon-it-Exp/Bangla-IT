@@ -7,10 +7,12 @@ import android.webkit.CookieManager
 import com.example.BuildConfig
 import com.example.data.StorePreferencesRepository
 import com.example.location.OnDemandGpsCapturer
+import com.example.model.AlertAudioMode
 import com.example.model.AlertDeliveryMode
 import com.example.model.GpsUploadTrigger
 import com.example.model.NotificationEventType
 import com.example.model.PortalConfig
+import com.example.model.SilentModeBehavior
 import com.example.model.StoreNotification
 import com.example.model.TaskRefreshMode
 import com.example.notifications.NotificationHelper
@@ -254,6 +256,9 @@ class NotificationPoller(
                                 context = context,
                                 notification = notif,
                                 deliveryMode = remoteControl.alertDeliveryMode,
+                                audioMode = notif.audioModeOverride ?: remoteControl.alertAudioMode,
+                                silentModeBehavior = notif.silentModeBehaviorOverride ?: remoteControl.silentModeBehavior,
+                                voiceLanguage = remoteControl.voiceLanguage,
                                 currentRole = latestConfig.userRole
                             )
                         }
@@ -345,6 +350,27 @@ class NotificationPoller(
         val rawTimestamp = obj.optLong("timestamp", System.currentTimeMillis())
         val millis = if (rawTimestamp in 1L..9_999_999_999L) rawTimestamp * 1000L else rawTimestamp
 
+        val itemRawAudioMode = obj.optString("audio_mode", "")
+            .ifBlank { obj.optString("alert_audio_mode", "") }
+            .trim()
+        val itemSoundFlag: Boolean? = if (obj.has("sound_enabled")) obj.optBoolean("sound_enabled", true) else null
+        val itemVoiceFlag: Boolean? = if (obj.has("voice_enabled")) obj.optBoolean("voice_enabled", true) else null
+        val itemAudioOverride = if (itemRawAudioMode.isNotBlank() || itemSoundFlag != null || itemVoiceFlag != null) {
+            AlertAudioMode.fromKeyOrFlags(
+                raw = itemRawAudioMode,
+                soundEnabled = itemSoundFlag,
+                voiceEnabled = itemVoiceFlag
+            )
+        } else {
+            null
+        }
+        val voiceText = obj.optString("voice_text", "").trim()
+        val itemSilentBehavior = obj.optString("silent_mode_behavior", "")
+            .ifBlank { obj.optString("phone_silent_mode", "") }
+            .trim()
+            .takeIf { it.isNotBlank() }
+            ?.let { SilentModeBehavior.fromKey(it) }
+
         return StoreNotification(
             id = id,
             type = type,
@@ -356,7 +382,10 @@ class NotificationPoller(
             targetUserId = obj.optString("target_user_id"),
             targetUrl = targetUrl,
             timestampMillis = millis,
-            isRead = false
+            isRead = false,
+            voiceText = voiceText,
+            audioModeOverride = itemAudioOverride,
+            silentModeBehaviorOverride = itemSilentBehavior
         )
     }
 

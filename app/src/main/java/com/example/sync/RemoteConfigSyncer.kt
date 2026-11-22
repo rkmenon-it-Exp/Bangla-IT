@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import com.example.BuildConfig
 import com.example.data.StorePreferencesRepository
 import com.example.location.OnDemandGpsCapturer
+import com.example.model.AlertAudioMode
 import com.example.model.AlertDeliveryMode
 import com.example.model.DEFAULT_ATTENDANCE_URL
 import com.example.model.DEFAULT_BASE_URL
@@ -17,6 +18,7 @@ import com.example.model.PortalConfig
 import com.example.model.RemoteBottomTab
 import com.example.model.RemoteControlSettings
 import com.example.model.RemoteTopTab
+import com.example.model.SilentModeBehavior
 import com.example.model.StoreBrandingUpdate
 import com.example.model.TaskRefreshMode
 import com.example.model.defaultBottomTabs
@@ -432,6 +434,38 @@ class RemoteConfigSyncer(
             val resolvedPanelName = obj.optString("panel_name", sourceObj.optString("panel_name", ""))
                 .ifBlank { obj.optString("store_name", sourceObj.optString("store_name", "")) }
 
+            val rawAudioMode = notifObj.optString("audio_mode", "")
+                .ifBlank { notifObj.optString("alert_audio_mode", "") }
+                .ifBlank { notifObj.optString("notification_audio_type", "") }
+                .ifBlank { obj.optString("audio_mode", "") }
+                .ifBlank { obj.optString("alert_audio_mode", "") }
+            val soundEnabledFlag: Boolean? = when {
+                notifObj.has("sound_enabled") -> notifObj.optBoolean("sound_enabled", true)
+                obj.has("sound_enabled") -> obj.optBoolean("sound_enabled", true)
+                else -> null
+            }
+            val voiceEnabledFlag: Boolean? = when {
+                notifObj.has("voice_enabled") -> notifObj.optBoolean("voice_enabled", true)
+                obj.has("voice_enabled") -> obj.optBoolean("voice_enabled", true)
+                else -> null
+            }
+            val parsedAudioMode = AlertAudioMode.fromKeyOrFlags(
+                raw = rawAudioMode,
+                soundEnabled = soundEnabledFlag,
+                voiceEnabled = voiceEnabledFlag
+            )
+            val parsedVoiceLanguage = notifObj.optString("voice_language", "")
+                .ifBlank { obj.optString("voice_language", "bn-BD") }
+                .trim()
+                .ifBlank { "bn-BD" }
+            val rawSilentBehavior = notifObj.optString("silent_mode_behavior", "")
+                .ifBlank { notifObj.optString("silent_behavior", "") }
+                .ifBlank { notifObj.optString("phone_silent_mode", "") }
+                .ifBlank { notifObj.optString("on_phone_silent", "") }
+                .ifBlank { obj.optString("silent_mode_behavior", "") }
+                .ifBlank { obj.optString("phone_silent_mode", "") }
+            val parsedSilentBehavior = SilentModeBehavior.fromKey(rawSilentBehavior)
+
             return RemoteControlSettings(
                 configVersion = obj.optString("config_version", sourceObj.optString("config_version", "")),
                 panelName = resolvedPanelName,
@@ -441,6 +475,9 @@ class RemoteConfigSyncer(
                 alertDeliveryMode = AlertDeliveryMode.fromKey(
                     notifObj.optString("delivery_mode", notifObj.optString("alert_delivery_mode", "popup_sound"))
                 ),
+                alertAudioMode = parsedAudioMode,
+                silentModeBehavior = parsedSilentBehavior,
+                voiceLanguage = parsedVoiceLanguage,
                 syncIntervalSeconds = notifObj.optInt("sync_interval_seconds", 30).coerceIn(10, 3600),
                 backgroundSyncEnabled = notifObj.optBoolean("background_sync_enabled", true),
                 allowedEventTypes = allowedEvents,

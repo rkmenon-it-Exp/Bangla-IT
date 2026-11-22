@@ -250,7 +250,12 @@ fun SettingsBottomSheet(
                             else -> "প্যানেল রিকোয়েস্ট বা ১ ঘণ্টা অন্তর"
                         }
                         Text(
-                            text = "অ্যালার্ট: ${if (remote.notificationsEnabled) alertModeBn else "বন্ধ"} • সিঙ্ক: প্রতি ${remote.syncIntervalSeconds}s",
+                            text = "অ্যালার্ট: ${if (remote.notificationsEnabled) "$alertModeBn (${remote.alertAudioMode.labelBn})" else "বন্ধ"} • সিঙ্ক: প্রতি ${remote.syncIntervalSeconds}s",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "সাইলেন্ট মোড: ${remote.silentModeBehavior.labelBn}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

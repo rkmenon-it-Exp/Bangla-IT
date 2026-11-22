@@ -17,8 +17,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.model.AlertAudioMode
 import com.example.model.AlertDeliveryMode
 import com.example.model.NotificationEventType
+import com.example.model.SilentModeBehavior
 import com.example.model.StoreNotification
 import com.example.model.UserRole
 import java.util.Locale
@@ -28,6 +30,8 @@ object NotificationHelper {
     const val CHANNEL_ATTENDANCE = "channel_admin_attendance"
     const val CHANNEL_TASKS = "channel_staff_tasks"
     const val CHANNEL_TASKS_URGENT = "channel_staff_tasks_urgent_v2"
+    const val CHANNEL_VOICE_ONLY = "channel_voice_only_alerts_v1"
+    const val CHANNEL_SOUND_NO_VIBRATE = "channel_alert_no_vibrate_v1"
     const val CHANNEL_UPDATES = "channel_task_updates"
     const val CHANNEL_SILENT_UPDATES = "channel_silent_updates"
     const val CHANNEL_GPS_TRACKING = "channel_gps_tracking"
@@ -78,6 +82,29 @@ object NotificationHelper {
             setBypassDnd(true)
         }
 
+        val voiceOnlyChannel = NotificationChannel(
+            CHANNEL_VOICE_ONLY,
+            "Voice Only Alerts (শুধু ভয়েস অ্যালার্ট)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "High-priority visual alerts with spoken voice announcement only (no system chime)."
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 220L, 120L, 260L)
+            setSound(null, null)
+            setBypassDnd(true)
+        }
+
+        val managedAlertChannel = NotificationChannel(
+            CHANNEL_SOUND_NO_VIBRATE,
+            "Panel Managed Alerts (প্যানেল নিয়ন্ত্রিত অ্যালার্ট)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "High-priority visual banner whose sound, voice, and vibration strictly follow Admin Panel rules."
+            enableVibration(false)
+            setSound(null, null)
+            setBypassDnd(true)
+        }
+
         val updateChannel = NotificationChannel(
             CHANNEL_UPDATES,
             "General Updates (সাধারণ বিজ্ঞপ্তি)",
@@ -117,6 +144,8 @@ object NotificationHelper {
                 attendanceChannel,
                 taskChannel,
                 urgentTaskChannel,
+                voiceOnlyChannel,
+                managedAlertChannel,
                 updateChannel,
                 silentChannel,
                 gpsChannel,
@@ -207,6 +236,9 @@ object NotificationHelper {
         context: Context,
         notification: StoreNotification,
         deliveryMode: AlertDeliveryMode = AlertDeliveryMode.POPUP_SOUND,
+        audioMode: AlertAudioMode = AlertAudioMode.SOUND_AND_VOICE,
+        silentModeBehavior: SilentModeBehavior = SilentModeBehavior.VIBRATE_AND_SOUND,
+        voiceLanguage: String = "bn-BD",
         currentRole: UserRole? = null
     ) {
         // Strict role guard: ONLY Admin and Manager may ever receive Attendance notices on phone
@@ -218,23 +250,44 @@ object NotificationHelper {
         }
 
         val isTaskAlert = notification.type.isTaskEvent
-        if (!isTaskAlert && (deliveryMode == AlertDeliveryMode.OFF || deliveryMode == AlertDeliveryMode.INBOX_ONLY)) {
+        if (deliveryMode == AlertDeliveryMode.OFF) {
+            return
+        }
+        if (!isTaskAlert && deliveryMode == AlertDeliveryMode.INBOX_ONLY) {
             return
         }
 
-        // For task events, ALWAYS play alarm-stream sound + spoken voice so it works in Silent mode too
-        if (isTaskAlert && deliveryMode != AlertDeliveryMode.OFF) {
-            TaskAlertAudioPlayer.playTaskSoundAndVoice(context, notification)
+        // Resolve effective audio behavior strictly from Admin Panel settings:
+        // - deliveryMode == SILENT or audioMode == MUTE -> silent (no chime, no voice, no vibration)
+        // - SOUND_ONLY / VOICE_ONLY / SOUND_AND_VOICE -> TaskAlertAudioPlayer enforces both audioMode
+        //   and silentModeBehavior (vibrate_only / sound_only / vibrate_and_sound when phone is Silent)
+        val effectiveAudioMode = if (deliveryMode == AlertDeliveryMode.SILENT) {
+            AlertAudioMode.MUTE
+        } else {
+            audioMode
+        }
+
+        if (effectiveAudioMode != AlertAudioMode.MUTE) {
+            TaskAlertAudioPlayer.playAlertAudio(
+                context = context,
+                notification = notification,
+                audioMode = effectiveAudioMode,
+                silentModeBehavior = silentModeBehavior,
+                voiceLanguage = voiceLanguage
+            )
         }
 
         ensureChannels(context)
         if (!hasNotificationPermission(context)) return
 
-        val channelId = when {
-            isTaskAlert -> CHANNEL_TASKS_URGENT
-            deliveryMode == AlertDeliveryMode.SILENT -> CHANNEL_SILENT_UPDATES
-            notification.type == NotificationEventType.ATTENDANCE_SUBMITTED -> CHANNEL_ATTENDANCE
-            else -> CHANNEL_UPDATES
+        // Use CHANNEL_SOUND_NO_VIBRATE (IMPORTANCE_HIGH, setSound(null), enableVibration(false))
+        // for active alerts so Android shows the heads-up visual banner cleanly while
+        // TaskAlertAudioPlayer strictly owns sound, voice, and vibration (preventing double chimes
+        // or unwanted vibration when Admin selects sound_only in phone Silent mode).
+        val channelId = if (effectiveAudioMode == AlertAudioMode.MUTE) {
+            CHANNEL_SILENT_UPDATES
+        } else {
+            CHANNEL_SOUND_NO_VIBRATE
         }
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
@@ -259,17 +312,22 @@ object NotificationHelper {
             .setStyle(NotificationCompat.BigTextStyle().bigText(notification.message))
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
-            .setSilent(!isTaskAlert && deliveryMode == AlertDeliveryMode.SILENT)
+            .setSound(null)
+            .setDefaults(0)
             .setCategory(
                 if (isTaskAlert) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_MESSAGE
             )
             .setPriority(
                 when {
+                    effectiveAudioMode == AlertAudioMode.MUTE -> NotificationCompat.PRIORITY_LOW
                     isTaskAlert -> NotificationCompat.PRIORITY_MAX
-                    deliveryMode == AlertDeliveryMode.SILENT -> NotificationCompat.PRIORITY_LOW
                     else -> NotificationCompat.PRIORITY_HIGH
                 }
             )
+
+        if (effectiveAudioMode == AlertAudioMode.MUTE) {
+            builder.setSilent(true)
+        }
 
         runCatching {
             NotificationManagerCompat.from(context).notify(

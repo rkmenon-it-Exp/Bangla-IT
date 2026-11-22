@@ -14,15 +14,17 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.example.model.AlertAudioMode
 import com.example.model.NotificationEventType
+import com.example.model.SilentModeBehavior
 import com.example.model.StoreNotification
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Plays a distinct sound chime, vibration pulse, and spoken voice announcement for task
- * notifications using [AudioAttributes.USAGE_ALARM] / [AudioManager.STREAM_ALARM] so that
- * alerts remain audible even when the phone is in Silent or Vibrate mode.
+ * Plays Admin-Panel-controlled notification audio (Sound Only, Voice Only, or Sound + Voice)
+ * and enforces Admin-Panel-controlled Silent Mode Behavior (Vibrate Only, Sound Only, or
+ * Vibrate + Sound) both when the app is open and when closed (background WorkManager sync).
  */
 object TaskAlertAudioPlayer {
 
@@ -30,8 +32,20 @@ object TaskAlertAudioPlayer {
     private val recentAlertTimestamps = ConcurrentHashMap<String, Long>()
     private const val DEDUPE_WINDOW_MS = 2500L
 
-    fun playTaskSoundAndVoice(context: Context, notification: StoreNotification) {
-        if (!notification.type.isTaskEvent) return
+    fun isPhoneInSilentOrVibrateMode(context: Context): Boolean {
+        val audioManager = context.applicationContext
+            .getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        return audioManager != null && audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL
+    }
+
+    fun playAlertAudio(
+        context: Context,
+        notification: StoreNotification,
+        audioMode: AlertAudioMode = AlertAudioMode.SOUND_AND_VOICE,
+        silentModeBehavior: SilentModeBehavior = SilentModeBehavior.VIBRATE_AND_SOUND,
+        voiceLanguage: String = "bn-BD"
+    ) {
+        if (audioMode == AlertAudioMode.MUTE) return
 
         val appCtx = context.applicationContext
         val now = System.currentTimeMillis()
@@ -46,17 +60,67 @@ object TaskAlertAudioPlayer {
             recentAlertTimestamps.entries.removeIf { it.value < cutoff }
         }
 
-        triggerVibration(appCtx)
-        playAlarmStreamChime(appCtx)
-        speakOnAlarmStream(appCtx, buildSpokenMessage(notification))
+        val isPhoneSilent = isPhoneInSilentOrVibrateMode(appCtx)
+        val shouldPlayAudio = !isPhoneSilent ||
+            silentModeBehavior == SilentModeBehavior.SOUND_ONLY ||
+            silentModeBehavior == SilentModeBehavior.VIBRATE_AND_SOUND
+        val shouldVibrate = !isPhoneSilent ||
+            silentModeBehavior == SilentModeBehavior.VIBRATE_ONLY ||
+            silentModeBehavior == SilentModeBehavior.VIBRATE_AND_SOUND
+
+        if (shouldVibrate) {
+            triggerVibration(appCtx)
+        }
+        if (!shouldPlayAudio) {
+            return
+        }
+
+        val playSound = audioMode == AlertAudioMode.SOUND_ONLY || audioMode == AlertAudioMode.SOUND_AND_VOICE
+        val playVoice = audioMode == AlertAudioMode.VOICE_ONLY || audioMode == AlertAudioMode.SOUND_AND_VOICE
+        val useAlarmStream = isPhoneSilent || notification.type.isTaskEvent
+
+        if (playSound) {
+            playChime(appCtx, useAlarmStream = useAlarmStream)
+        }
+        if (playVoice) {
+            // Delay slightly only when a chime is also playing so the chime doesn't overlap speech
+            val speechDelayMs = if (playSound) 650L else 80L
+            speakAlert(
+                context = appCtx,
+                spokenText = buildSpokenMessage(notification, voiceLanguage),
+                voiceLanguage = voiceLanguage,
+                useAlarmStream = useAlarmStream,
+                delayMs = speechDelayMs
+            )
+        }
     }
 
-    private fun buildSpokenMessage(notification: StoreNotification): String {
-        val prefix = when (notification.type) {
-            NotificationEventType.TASK_ASSIGNED -> "নতুন টাস্ক যুক্ত হয়েছে।"
-            NotificationEventType.TASK_COMPLETED -> "টাস্ক কমপ্লিট হয়েছে।"
-            NotificationEventType.TASK_UPDATED -> "টাস্ক প্রসেস বা আপডেট হয়েছে।"
-            else -> "টাস্ক নোটিফিকেশন।"
+    private fun buildSpokenMessage(
+        notification: StoreNotification,
+        voiceLanguage: String
+    ): String {
+        val explicitVoice = notification.voiceText.trim()
+        if (explicitVoice.isNotBlank()) {
+            return explicitVoice.take(200)
+        }
+
+        val isEnglish = voiceLanguage.trim().lowercase().startsWith("en")
+        val prefix = if (isEnglish) {
+            when (notification.type) {
+                NotificationEventType.TASK_ASSIGNED -> "New task added."
+                NotificationEventType.TASK_COMPLETED -> "Task completed."
+                NotificationEventType.TASK_UPDATED -> "Task updated."
+                NotificationEventType.ATTENDANCE_SUBMITTED -> "Staff attendance submitted."
+                else -> "New notification."
+            }
+        } else {
+            when (notification.type) {
+                NotificationEventType.TASK_ASSIGNED -> "নতুন টাস্ক যুক্ত হয়েছে।"
+                NotificationEventType.TASK_COMPLETED -> "টাস্ক কমপ্লিট হয়েছে।"
+                NotificationEventType.TASK_UPDATED -> "টাস্ক প্রসেস বা আপডেট হয়েছে।"
+                NotificationEventType.ATTENDANCE_SUBMITTED -> "স্টাফ অ্যাটেন্ডেন্স জমা হয়েছে।"
+                else -> "নতুন নোটিফিকেশন এসেছে।"
+            }
         }
         val detail = notification.title.trim().take(120)
         return if (detail.isNotBlank() && !detail.equals(prefix, ignoreCase = true)) {
@@ -66,7 +130,7 @@ object TaskAlertAudioPlayer {
         }
     }
 
-    private fun playAlarmStreamChime(context: Context) {
+    private fun playChime(context: Context, useAlarmStream: Boolean) {
         runCatching {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -74,7 +138,10 @@ object TaskAlertAudioPlayer {
 
             val player = MediaPlayer()
             val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setUsage(
+                    if (useAlarmStream) AudioAttributes.USAGE_ALARM
+                    else AudioAttributes.USAGE_NOTIFICATION
+                )
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             player.setAudioAttributes(attrs)
@@ -105,7 +172,13 @@ object TaskAlertAudioPlayer {
         }
     }
 
-    private fun speakOnAlarmStream(context: Context, spokenText: String) {
+    private fun speakAlert(
+        context: Context,
+        spokenText: String,
+        voiceLanguage: String,
+        useAlarmStream: Boolean,
+        delayMs: Long
+    ) {
         if (spokenText.isBlank()) return
         mainHandler.post {
             var ttsRef: TextToSpeech? = null
@@ -124,23 +197,15 @@ object TaskAlertAudioPlayer {
                 }
                 runCatching {
                     val attrs = AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setUsage(
+                            if (useAlarmStream) AudioAttributes.USAGE_ALARM
+                            else AudioAttributes.USAGE_NOTIFICATION
+                        )
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                     engine.setAudioAttributes(attrs)
 
-                    val bnLocale = Locale("bn", "BD")
-                    val bnResult = engine.setLanguage(bnLocale)
-                    if (bnResult == TextToSpeech.LANG_MISSING_DATA ||
-                        bnResult == TextToSpeech.LANG_NOT_SUPPORTED
-                    ) {
-                        val inBnResult = engine.setLanguage(Locale("bn", "IN"))
-                        if (inBnResult == TextToSpeech.LANG_MISSING_DATA ||
-                            inBnResult == TextToSpeech.LANG_NOT_SUPPORTED
-                        ) {
-                            engine.setLanguage(Locale.US)
-                        }
-                    }
+                    applyPreferredLocale(engine, voiceLanguage)
 
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {}
@@ -156,22 +221,26 @@ object TaskAlertAudioPlayer {
                         }
                     })
 
+                    val streamType = if (useAlarmStream) {
+                        AudioManager.STREAM_ALARM
+                    } else {
+                        AudioManager.STREAM_NOTIFICATION
+                    }
                     val params = Bundle().apply {
-                        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
+                        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
                         putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
                     }
 
-                    // Delay speech slightly (~650ms) so the notification chime plays first clearly
                     mainHandler.postDelayed({
                         runCatching {
                             engine.speak(
                                 spokenText,
                                 TextToSpeech.QUEUE_FLUSH,
                                 params,
-                                "task_alert_${System.currentTimeMillis()}"
+                                "alert_voice_${System.currentTimeMillis()}"
                             )
                         }
-                    }, 650L)
+                    }, delayMs)
 
                     // Safety timeout to guarantee TTS resources are always released
                     mainHandler.postDelayed(shutdownRunnable, 12_000L)
@@ -180,6 +249,25 @@ object TaskAlertAudioPlayer {
                 }
             }
         }
+    }
+
+    private fun applyPreferredLocale(engine: TextToSpeech, voiceLanguage: String) {
+        val preferred = Locale.forLanguageTag(voiceLanguage.trim().ifBlank { "bn-BD" })
+        val preferredRes = engine.setLanguage(preferred)
+        if (preferredRes != TextToSpeech.LANG_MISSING_DATA &&
+            preferredRes != TextToSpeech.LANG_NOT_SUPPORTED
+        ) {
+            return
+        }
+        val bnBd = engine.setLanguage(Locale("bn", "BD"))
+        if (bnBd != TextToSpeech.LANG_MISSING_DATA && bnBd != TextToSpeech.LANG_NOT_SUPPORTED) {
+            return
+        }
+        val bnIn = engine.setLanguage(Locale("bn", "IN"))
+        if (bnIn != TextToSpeech.LANG_MISSING_DATA && bnIn != TextToSpeech.LANG_NOT_SUPPORTED) {
+            return
+        }
+        engine.setLanguage(Locale.US)
     }
 
     @Suppress("DEPRECATION")

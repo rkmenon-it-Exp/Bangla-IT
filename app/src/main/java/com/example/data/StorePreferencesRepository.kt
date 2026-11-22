@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AlertAudioMode
 import com.example.model.AlertDeliveryMode
 import com.example.model.AppTab
 import com.example.model.DEFAULT_ATTENDANCE_URL
@@ -28,6 +29,7 @@ import com.example.model.PortalConfig
 import com.example.model.RemoteBottomTab
 import com.example.model.RemoteControlSettings
 import com.example.model.RemoteTopTab
+import com.example.model.SilentModeBehavior
 import com.example.model.StoreBrandingUpdate
 import com.example.model.StoreNotification
 import com.example.model.TaskRefreshMode
@@ -784,7 +786,12 @@ class StorePreferencesRepository(private val context: Context) {
                             targetUserId = obj.optString("target_user_id"),
                             targetUrl = obj.optString("target_url", DEFAULT_BASE_URL),
                             timestampMillis = obj.optLong("timestamp", System.currentTimeMillis()),
-                            isRead = obj.optBoolean("is_read", false)
+                            isRead = obj.optBoolean("is_read", false),
+                            voiceText = obj.optString("voice_text", ""),
+                            audioModeOverride = obj.optString("audio_mode", "").takeIf { it.isNotBlank() }
+                                ?.let { AlertAudioMode.fromKeyOrFlags(it) },
+                            silentModeBehaviorOverride = obj.optString("silent_mode_behavior", "").takeIf { it.isNotBlank() }
+                                ?.let { SilentModeBehavior.fromKey(it) }
                         )
                     )
                 }
@@ -807,6 +814,9 @@ class StorePreferencesRepository(private val context: Context) {
                 put("target_url", item.targetUrl)
                 put("timestamp", item.timestampMillis)
                 put("is_read", item.isRead)
+                if (item.voiceText.isNotBlank()) put("voice_text", item.voiceText)
+                item.audioModeOverride?.let { put("audio_mode", it.key) }
+                item.silentModeBehaviorOverride?.let { put("silent_mode_behavior", it.key) }
             }
             array.put(obj)
         }
@@ -896,6 +906,15 @@ class StorePreferencesRepository(private val context: Context) {
                 bottomTabs = bottomTabs,
                 notificationsEnabled = obj.optBoolean("notifications_enabled", true),
                 alertDeliveryMode = AlertDeliveryMode.fromKey(obj.optString("alert_delivery_mode", "popup_sound")),
+                alertAudioMode = AlertAudioMode.fromKeyOrFlags(
+                    raw = obj.optString("alert_audio_mode", obj.optString("audio_mode", "")),
+                    soundEnabled = if (obj.has("sound_enabled")) obj.optBoolean("sound_enabled", true) else null,
+                    voiceEnabled = if (obj.has("voice_enabled")) obj.optBoolean("voice_enabled", true) else null
+                ),
+                silentModeBehavior = SilentModeBehavior.fromKey(
+                    obj.optString("silent_mode_behavior", "vibrate_and_sound")
+                ),
+                voiceLanguage = obj.optString("voice_language", "bn-BD").ifBlank { "bn-BD" },
                 syncIntervalSeconds = obj.optInt("sync_interval_seconds", 30).coerceIn(10, 3600),
                 backgroundSyncEnabled = obj.optBoolean("background_sync_enabled", true),
                 allowedEventTypes = jsonArrayToList(obj.optJSONArray("allowed_event_types")),
@@ -920,6 +939,9 @@ class StorePreferencesRepository(private val context: Context) {
             put("panel_name", settings.panelName)
             put("notifications_enabled", settings.notificationsEnabled)
             put("alert_delivery_mode", settings.alertDeliveryMode.key)
+            put("alert_audio_mode", settings.alertAudioMode.key)
+            put("silent_mode_behavior", settings.silentModeBehavior.key)
+            put("voice_language", settings.voiceLanguage)
             put("sync_interval_seconds", settings.syncIntervalSeconds)
             put("background_sync_enabled", settings.backgroundSyncEnabled)
             put("allowed_event_types", JSONArray(settings.allowedEventTypes))
