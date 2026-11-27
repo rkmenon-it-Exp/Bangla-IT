@@ -1,5 +1,8 @@
 package com.example.model
 
+import java.util.Calendar
+import java.util.TimeZone
+
 enum class UserRole(
     val key: String,
     val labelBn: String,
@@ -61,6 +64,11 @@ enum class NotificationEventType(
         labelBn = "কাজ সম্পন্ন",
         labelEn = "Task Completed"
     ),
+    EMERGENCY_ALERT(
+        key = "emergency_alert",
+        labelBn = "ইমার্জেন্সি অ্যালার্ট",
+        labelEn = "Emergency Alert"
+    ),
     GPS_REQUEST(
         key = "gps_request",
         labelBn = "GPS অনুরোধ",
@@ -84,6 +92,8 @@ enum class NotificationEventType(
                 "task_updated", "task_in_progress", "task_processing", "task_process",
                 "task_status_changed", "task_started", "task_progress" -> TASK_UPDATED
                 "task_completed", "task_done", "task_finished", "task_complete" -> TASK_COMPLETED
+                "emergency_alert", "emergency", "urgent_alert", "emergency_message",
+                "broadcast_emergency", "sos_alert" -> EMERGENCY_ALERT
                 "gps_request", "location_request" -> GPS_REQUEST
                 else -> entries.firstOrNull { it.key.equals(normalized, ignoreCase = true) } ?: GENERAL
             }
@@ -108,7 +118,30 @@ enum class AlertAudioMode(val key: String, val labelBn: String) {
     SOUND_ONLY("sound_only", "শুধু সাউন্ড"),
     VOICE_ONLY("voice_only", "শুধু ভয়েস"),
     SOUND_AND_VOICE("sound_and_voice", "সাউন্ড + ভয়েস"),
+    PUSH_ONLY("push_only", "শুধু পুশ (ভয়েস/সাউন্ড ছাড়া)"),
     MUTE("mute", "মিউট (কোনো অডিও নয়)");
+
+    fun withoutVoice(): AlertAudioMode = when (this) {
+        SOUND_AND_VOICE -> SOUND_ONLY
+        VOICE_ONLY -> PUSH_ONLY
+        SOUND_ONLY -> SOUND_ONLY
+        PUSH_ONLY -> PUSH_ONLY
+        MUTE -> MUTE
+    }
+
+    fun withoutSound(): AlertAudioMode = when (this) {
+        SOUND_AND_VOICE -> VOICE_ONLY
+        SOUND_ONLY -> PUSH_ONLY
+        VOICE_ONLY -> VOICE_ONLY
+        PUSH_ONLY -> PUSH_ONLY
+        MUTE -> MUTE
+    }
+
+    val includesVoice: Boolean
+        get() = this == VOICE_ONLY || this == SOUND_AND_VOICE
+
+    val includesSound: Boolean
+        get() = this == SOUND_ONLY || this == SOUND_AND_VOICE
 
     companion object {
         fun fromKeyOrFlags(
@@ -117,16 +150,26 @@ enum class AlertAudioMode(val key: String, val labelBn: String) {
             voiceEnabled: Boolean? = null
         ): AlertAudioMode {
             val normalized = raw?.trim()?.lowercase().orEmpty()
-            if (normalized.isNotBlank()) {
-                return when (normalized) {
-                    "sound_only", "sound", "chime", "chime_only", "ringtone" -> SOUND_ONLY
+            val baseFromKey: AlertAudioMode? = if (normalized.isNotBlank()) {
+                when (normalized) {
+                    "sound_only", "sound", "chime", "chime_only", "ringtone", "push_sound", "push_and_sound" -> SOUND_ONLY
                     "voice_only", "voice", "tts", "tts_only", "speech", "speech_only" -> VOICE_ONLY
-                    "sound_and_voice", "both", "sound_voice", "all" -> SOUND_AND_VOICE
-                    "mute", "muted", "none", "off", "silent" -> MUTE
+                    "sound_and_voice", "both", "sound_voice", "voice_and_sound", "all" -> SOUND_AND_VOICE
+                    "push_only", "push", "silent_push", "visual_only", "banner_only" -> PUSH_ONLY
+                    "mute", "muted", "none", "off", "silent", "disabled" -> MUTE
                     else -> entries.firstOrNull { it.key.equals(normalized, ignoreCase = true) }
-                        ?: SOUND_AND_VOICE
                 }
+            } else {
+                null
             }
+
+            if (baseFromKey != null) {
+                var resolved = baseFromKey
+                if (voiceEnabled == false) resolved = resolved.withoutVoice()
+                if (soundEnabled == false) resolved = resolved.withoutSound()
+                return resolved
+            }
+
             if (soundEnabled != null || voiceEnabled != null) {
                 val s = soundEnabled ?: true
                 val v = voiceEnabled ?: true
@@ -134,7 +177,7 @@ enum class AlertAudioMode(val key: String, val labelBn: String) {
                     s && v -> SOUND_AND_VOICE
                     s && !v -> SOUND_ONLY
                     !s && v -> VOICE_ONLY
-                    else -> MUTE
+                    else -> PUSH_ONLY
                 }
             }
             return SOUND_AND_VOICE
@@ -159,6 +202,108 @@ enum class SilentModeBehavior(val key: String, val labelBn: String) {
         }
     }
 }
+
+enum class EmergencyDeliveryType(val key: String, val labelBn: String) {
+    PUSH_ONLY("push_only", "শুধু ইমার্জেন্সি পুশ"),
+    VOICE_ONLY("voice_only", "ইমার্জেন্সি ভয়েস মেসেজ"),
+    FULL_SCREEN_SOUND_VOICE("full_screen_sound_voice", "ফুল-স্ক্রিন + সাউন্ড ও ভয়েস");
+
+    companion object {
+        fun fromKey(raw: String?): EmergencyDeliveryType {
+            return when (raw?.trim()?.lowercase()) {
+                "push_only", "push", "message_only", "text_only", "emergency_push" -> PUSH_ONLY
+                "voice_only", "voice", "tts", "emergency_voice" -> VOICE_ONLY
+                "full_screen_sound_voice", "full_screen", "emergency_full", "both",
+                "sound_and_voice", "siren_and_voice", "takeover", "all" -> FULL_SCREEN_SOUND_VOICE
+                else -> FULL_SCREEN_SOUND_VOICE
+            }
+        }
+    }
+}
+
+enum class RemoteRebootMode(val key: String) {
+    SOFT_KEEP_LOGIN("soft_keep_login"),
+    HARD_RELOGIN("hard_relogin");
+
+    companion object {
+        fun fromKey(raw: String?): RemoteRebootMode {
+            return when (raw?.trim()?.lowercase()) {
+                "hard_relogin", "hard", "relogin", "force_relogin", "logout_and_reboot" -> HARD_RELOGIN
+                else -> SOFT_KEEP_LOGIN
+            }
+        }
+    }
+}
+
+data class VoiceScheduleSettings(
+    val enabled: Boolean = false,
+    val startTime: String = "09:00",
+    val endTime: String = "22:00",
+    val timezone: String = "Asia/Dhaka"
+) {
+    fun isVoiceAllowedNow(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!enabled) return true
+        val startMins = parseMinutesOfDay(startTime) ?: return true
+        val endMins = parseMinutesOfDay(endTime) ?: return true
+        if (startMins == endMins) return true
+
+        val tz = runCatching {
+            val clean = timezone.trim()
+            if (clean.isNotBlank()) TimeZone.getTimeZone(clean) else TimeZone.getDefault()
+        }.getOrDefault(TimeZone.getDefault())
+
+        val cal = Calendar.getInstance(tz).apply { timeInMillis = nowMillis }
+        val currentMins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+
+        return if (startMins < endMins) {
+            currentMins in startMins..endMins
+        } else {
+            // Overnight schedule window (e.g., 22:00 -> 06:00)
+            currentMins >= startMins || currentMins <= endMins
+        }
+    }
+
+    val summaryBn: String
+        get() = if (enabled) "$startTime - $endTime" else "সারাদিন চালু"
+
+    companion object {
+        private fun parseMinutesOfDay(raw: String): Int? {
+            val parts = raw.trim().split(":")
+            if (parts.size < 2) return null
+            val h = parts[0].toIntOrNull() ?: return null
+            val m = parts[1].toIntOrNull() ?: return null
+            if (h !in 0..23 || m !in 0..59) return null
+            return h * 60 + m
+        }
+    }
+}
+
+data class EmergencyAlert(
+    val id: String,
+    val title: String,
+    val message: String,
+    val voiceText: String = "",
+    val deliveryType: EmergencyDeliveryType = EmergencyDeliveryType.FULL_SCREEN_SOUND_VOICE,
+    val bypassSilent: Boolean = true,
+    val requireAcknowledge: Boolean = true,
+    val senderName: String = "Admin Panel",
+    val panelId: String = "",
+    val targetRole: String = "all",
+    val targetUserIds: List<String> = emptyList(),
+    val targetUrl: String = "",
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val isAcknowledged: Boolean = false
+)
+
+data class RemoteDisplayBranding(
+    val storeTagline: String = "",
+    val providerName: String = "",
+    val providerTag: String = "",
+    val contactPhone: String = "",
+    val websiteUrl: String = "",
+    val welcomeBanner: String = "",
+    val dashboardSubtitle: String = ""
+)
 
 enum class TaskRefreshMode(val key: String) {
     VERSION_AND_EVENTS("version_and_events"),
@@ -223,6 +368,13 @@ data class RemoteControlSettings(
     val notificationsEnabled: Boolean = true,
     val alertDeliveryMode: AlertDeliveryMode = AlertDeliveryMode.POPUP_SOUND,
     val alertAudioMode: AlertAudioMode = AlertAudioMode.SOUND_AND_VOICE,
+    val soundEnabled: Boolean = true,
+    val voiceEnabled: Boolean = true,
+    val voiceSchedule: VoiceScheduleSettings = VoiceScheduleSettings(),
+    val userAudioOverrides: Map<String, AlertAudioMode> = emptyMap(),
+    val roleAudioOverrides: Map<String, AlertAudioMode> = emptyMap(),
+    val voiceAllowedUserIds: List<String> = emptyList(),
+    val voiceBlockedUserIds: List<String> = emptyList(),
     val silentModeBehavior: SilentModeBehavior = SilentModeBehavior.VIBRATE_AND_SOUND,
     val voiceLanguage: String = "bn-BD",
     val syncIntervalSeconds: Int = 30,
@@ -236,7 +388,14 @@ data class RemoteControlSettings(
     val taskAutoRefreshEnabled: Boolean = true,
     val taskRefreshMode: TaskRefreshMode = TaskRefreshMode.VERSION_AND_EVENTS,
     val refreshCooldownSeconds: Int = 5,
-    val refreshOnlyOnTabs: List<String> = listOf("tasks")
+    val refreshOnlyOnTabs: List<String> = listOf("tasks"),
+    val rebootToken: String = "",
+    val rebootMode: RemoteRebootMode = RemoteRebootMode.SOFT_KEEP_LOGIN,
+    val rebootMessage: String = "",
+    val clearCacheToken: String = "",
+    val maintenanceEnabled: Boolean = false,
+    val maintenanceTitle: String = "",
+    val maintenanceMessage: String = ""
 )
 
 data class StoreNotification(
@@ -253,7 +412,11 @@ data class StoreNotification(
     val isRead: Boolean = false,
     val voiceText: String = "",
     val audioModeOverride: AlertAudioMode? = null,
-    val silentModeBehaviorOverride: SilentModeBehavior? = null
+    val silentModeBehaviorOverride: SilentModeBehavior? = null,
+    val isEmergency: Boolean = false,
+    val emergencyDeliveryType: EmergencyDeliveryType? = null,
+    val bypassSilent: Boolean = false,
+    val requireAcknowledge: Boolean = false
 )
 
 data class LocationSnapshot(
@@ -272,7 +435,14 @@ data class StoreBrandingUpdate(
     val storeName: String? = null,
     val appTitle: String? = null,
     val logoUrl: String? = null,
-    val themeColorHex: String? = null
+    val themeColorHex: String? = null,
+    val storeTagline: String? = null,
+    val providerName: String? = null,
+    val providerTag: String? = null,
+    val contactPhone: String? = null,
+    val websiteUrl: String? = null,
+    val welcomeBanner: String? = null,
+    val dashboardSubtitle: String? = null
 )
 
 data class ShopBindingUiState(
@@ -290,12 +460,14 @@ data class PortalConfig(
     val locationApiUrl: String = "",
     val syncGpsApiUrl: String = "",
     val configApiUrl: String = "",
+    val deviceAckApiUrl: String = "",
     val boundStoreUrl: String = "",
     val storeCode: String = "",
     val storeName: String = "",
     val appTitle: String = "",
     val logoUrl: String = "",
     val themeColorHex: String = "",
+    val displayBranding: RemoteDisplayBranding = RemoteDisplayBranding(),
     val panelId: String = "",
     val userRole: UserRole = UserRole.STAFF,
     val userId: String = "",
@@ -436,3 +608,4 @@ const val DEFAULT_NOTIFICATION_API_URL = "https://banglait.net/shop/api/notifica
 const val DEFAULT_LOCATION_API_URL = "https://banglait.net/shop/api/location.php"
 const val DEFAULT_SYNC_GPS_API_URL = "https://banglait.net/shop/api/sync_gps.php"
 const val DEFAULT_CONFIG_API_URL = "https://banglait.net/shop/api/app_config.php"
+const val DEFAULT_DEVICE_ACK_API_URL = "https://banglait.net/shop/api/device_ack.php"

@@ -114,8 +114,11 @@ import com.example.model.DEFAULT_GENERIC_PORTAL_URL
 import com.example.model.GpsCollectionMode
 import com.example.model.RemoteBottomTab
 import com.example.ui.screens.AlertsInboxScreen
+import com.example.ui.screens.EmergencyAlertOverlay
+import com.example.ui.screens.MaintenanceModeOverlay
 import com.example.ui.screens.PortalWebViewScreen
 import com.example.ui.screens.QrCodeScannerDialog
+import com.example.ui.screens.RemoteRebootOverlay
 import com.example.ui.screens.SettingsBottomSheet
 import com.example.ui.screens.ShopBindingBottomSheet
 import com.example.ui.screens.UnboundWelcomeScreen
@@ -132,6 +135,10 @@ fun BanglaStoreApp(
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val shopBindingState by viewModel.shopBindingState.collectAsStateWithLifecycle()
+    val activeEmergencyAlert by viewModel.activeEmergencyAlert.collectAsStateWithLifecycle()
+    val isAcknowledgingEmergency by viewModel.isAcknowledgingEmergency.collectAsStateWithLifecycle()
+    val activeRebootSignal by viewModel.activeRebootSignal.collectAsStateWithLifecycle()
+    val isCheckingMaintenance by viewModel.isCheckingMaintenance.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var askedInitialPermissions by remember { mutableStateOf(false) }
@@ -230,6 +237,17 @@ fun BanglaStoreApp(
         }
     }
 
+    LaunchedEffect(activeRebootSignal) {
+        if (activeRebootSignal != null) {
+            showSettingsSheet = false
+            showShopBindingSheet = false
+            showQrScannerDialog = false
+            delay(1500)
+            viewModel.consumeRebootSignal()
+            onRebootApp()
+        }
+    }
+
     // Wait for persisted DataStore config before mounting the WebView so a bound store
     // never loads the global portal URL on frame 1.
     if (!uiState.isConfigLoaded) {
@@ -273,23 +291,29 @@ fun BanglaStoreApp(
             !uiState.config.gpsTrackingEnabled
         )
 
-    LaunchedEffect(isGpsBlocked) {
-        if (isGpsBlocked) {
+    val isMaintenanceActive = isStoreBound && uiState.config.remoteControl.maintenanceEnabled
+    val isOverlayBlocking = isGpsBlocked ||
+        isMaintenanceActive ||
+        activeEmergencyAlert != null ||
+        activeRebootSignal != null
+
+    LaunchedEffect(isOverlayBlocking) {
+        if (isOverlayBlocking) {
             showSettingsSheet = false
             showShopBindingSheet = false
             showQrScannerDialog = false
         }
     }
 
-    BackHandler(enabled = isGpsBlocked) {
-        // Block navigating away from mandatory GPS prompt until GPS is enabled
+    BackHandler(enabled = isOverlayBlocking) {
+        // Block navigating away from mandatory GPS, Maintenance, Emergency, or Reboot overlays
     }
 
-    BackHandler(enabled = !isGpsBlocked && showAlertsOverlay) {
+    BackHandler(enabled = !isOverlayBlocking && showAlertsOverlay) {
         viewModel.exitAlertsScreen()
     }
 
-    BackHandler(enabled = !isGpsBlocked && isStoreBound && !showAlertsOverlay && !activeWorkspace.isPrimaryStore && !activeCanGoBack) {
+    BackHandler(enabled = !isOverlayBlocking && isStoreBound && !showAlertsOverlay && !activeWorkspace.isPrimaryStore && !activeCanGoBack) {
         viewModel.selectPrimaryWorkspace()
     }
 
@@ -302,6 +326,7 @@ fun BanglaStoreApp(
 
         if (!isStoreBound) {
             UnboundWelcomeScreen(
+                config = uiState.config,
                 onOpenUrlBinding = {
                     viewModel.clearShopBindingError()
                     showShopBindingSheet = true
@@ -820,6 +845,30 @@ fun BanglaStoreApp(
                 onRecheck = {
                     viewModel.refreshDeviceAndPermissionState()
                 }
+            )
+        }
+
+        if (isMaintenanceActive) {
+            MaintenanceModeOverlay(
+                config = uiState.config,
+                isChecking = isCheckingMaintenance,
+                onCheckAgain = { viewModel.checkMaintenanceCleared() }
+            )
+        }
+
+        activeEmergencyAlert?.let { alert ->
+            EmergencyAlertOverlay(
+                alert = alert,
+                isAcknowledging = isAcknowledgingEmergency,
+                onReplayAudio = { viewModel.replayEmergencyAudio() },
+                onAcknowledge = { viewModel.acknowledgeEmergencyAlert() }
+            )
+        }
+
+        activeRebootSignal?.let { signal ->
+            RemoteRebootOverlay(
+                signal = signal,
+                config = uiState.config
             )
         }
     }

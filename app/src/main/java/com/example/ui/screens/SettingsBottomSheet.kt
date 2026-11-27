@@ -47,6 +47,7 @@ import com.example.model.GpsCollectionMode
 import com.example.model.LocationSnapshot
 import com.example.model.PortalConfig
 import com.example.model.TaskRefreshMode
+import com.example.sync.NotificationPolicyResolver
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -249,13 +250,14 @@ fun SettingsBottomSheet(
                                 "লাইভ (${remote.gpsIntervalSeconds}s / ${remote.gpsMinDistanceMeters.toInt()}m)"
                             else -> "প্যানেল রিকোয়েস্ট বা ১ ঘণ্টা অন্তর"
                         }
+                        val effectivePolicyBn = NotificationPolicyResolver.describeEffectivePolicyBn(config)
                         Text(
-                            text = "অ্যালার্ট: ${if (remote.notificationsEnabled) "$alertModeBn (${remote.alertAudioMode.labelBn})" else "বন্ধ"} • সিঙ্ক: প্রতি ${remote.syncIntervalSeconds}s",
+                            text = "অ্যালার্ট: ${if (remote.notificationsEnabled) "$alertModeBn • $effectivePolicyBn" else "প্যানেল থেকে বন্ধ"} • সিঙ্ক: প্রতি ${remote.syncIntervalSeconds}s",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "সাইলেন্ট মোড: ${remote.silentModeBehavior.labelBn}",
+                            text = "সাইলেন্ট মোড: ${remote.silentModeBehavior.labelBn}${if (remote.configVersion.isNotBlank()) " • কনফিগ v${remote.configVersion}" else ""}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -276,7 +278,7 @@ fun SettingsBottomSheet(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "প্যানেলের সাথে লক করা — শুধুমাত্র মূল অ্যাডমিন প্যানেল থেকে ডিসকানেক্ট করা যাবে",
+                                text = "১০০% ওয়েব অ্যাডমিন প্যানেল থেকে নিয়ন্ত্রিত — সকল সেটিংস, ভয়েস ও রিবুট প্যানেল থেকেই আপডেট হয়",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )

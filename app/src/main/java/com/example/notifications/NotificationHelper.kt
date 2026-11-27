@@ -19,6 +19,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.model.AlertAudioMode
 import com.example.model.AlertDeliveryMode
+import com.example.model.EmergencyAlert
 import com.example.model.NotificationEventType
 import com.example.model.SilentModeBehavior
 import com.example.model.StoreNotification
@@ -32,6 +33,7 @@ object NotificationHelper {
     const val CHANNEL_TASKS_URGENT = "channel_staff_tasks_urgent_v2"
     const val CHANNEL_VOICE_ONLY = "channel_voice_only_alerts_v1"
     const val CHANNEL_SOUND_NO_VIBRATE = "channel_alert_no_vibrate_v1"
+    const val CHANNEL_EMERGENCY_ALERTS = "channel_emergency_alerts_v1"
     const val CHANNEL_UPDATES = "channel_task_updates"
     const val CHANNEL_SILENT_UPDATES = "channel_silent_updates"
     const val CHANNEL_GPS_TRACKING = "channel_gps_tracking"
@@ -40,6 +42,7 @@ object NotificationHelper {
     const val EXTRA_TARGET_URL = "extra_target_url"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_EVENT_TYPE = "extra_event_type"
+    const val EXTRA_EMERGENCY_ID = "extra_emergency_id"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -105,6 +108,18 @@ object NotificationHelper {
             setBypassDnd(true)
         }
 
+        val emergencyChannel = NotificationChannel(
+            CHANNEL_EMERGENCY_ALERTS,
+            "Emergency Alerts (ইমার্জেন্সি অ্যালার্ট)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Urgent emergency broadcasts from Admin Panel with bypass-silent audio & voice."
+            enableVibration(false)
+            setSound(null, null)
+            setBypassDnd(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
         val updateChannel = NotificationChannel(
             CHANNEL_UPDATES,
             "General Updates (সাধারণ বিজ্ঞপ্তি)",
@@ -146,6 +161,7 @@ object NotificationHelper {
                 urgentTaskChannel,
                 voiceOnlyChannel,
                 managedAlertChannel,
+                emergencyChannel,
                 updateChannel,
                 silentChannel,
                 gpsChannel,
@@ -262,12 +278,12 @@ object NotificationHelper {
         // - SOUND_ONLY / VOICE_ONLY / SOUND_AND_VOICE -> TaskAlertAudioPlayer enforces both audioMode
         //   and silentModeBehavior (vibrate_only / sound_only / vibrate_and_sound when phone is Silent)
         val effectiveAudioMode = if (deliveryMode == AlertDeliveryMode.SILENT) {
-            AlertAudioMode.MUTE
+            AlertAudioMode.PUSH_ONLY
         } else {
             audioMode
         }
 
-        if (effectiveAudioMode != AlertAudioMode.MUTE) {
+        if (effectiveAudioMode != AlertAudioMode.MUTE && effectiveAudioMode != AlertAudioMode.PUSH_ONLY) {
             TaskAlertAudioPlayer.playAlertAudio(
                 context = context,
                 notification = notification,
@@ -325,13 +341,69 @@ object NotificationHelper {
                 }
             )
 
-        if (effectiveAudioMode == AlertAudioMode.MUTE) {
+        if (effectiveAudioMode == AlertAudioMode.MUTE || effectiveAudioMode == AlertAudioMode.PUSH_ONLY) {
             builder.setSilent(true)
         }
 
         runCatching {
             NotificationManagerCompat.from(context).notify(
                 notification.id.hashCode(),
+                builder.build()
+            )
+        }
+    }
+
+    fun showEmergencyNotification(
+        context: Context,
+        alert: EmergencyAlert,
+        voiceLanguage: String = "bn-BD"
+    ) {
+        TaskAlertAudioPlayer.playEmergencyAudio(
+            context = context,
+            alert = alert,
+            voiceLanguage = voiceLanguage
+        )
+
+        ensureChannels(context)
+        if (!hasNotificationPermission(context)) return
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_EMERGENCY_ID, alert.id)
+            putExtra(EXTRA_NOTIFICATION_ID, alert.id)
+            putExtra(EXTRA_EVENT_TYPE, NotificationEventType.EMERGENCY_ALERT.key)
+            if (alert.targetUrl.isNotBlank()) {
+                putExtra(EXTRA_TARGET_URL, alert.targetUrl)
+            }
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            ("emergency_${alert.id}").hashCode(),
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_EMERGENCY_ALERTS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setColor(0xFFB91C1C.toInt())
+            .setContentTitle("🚨 ${alert.title}")
+            .setContentText(alert.message)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("${alert.message}\n\nপ্রেরক: ${alert.senderName}")
+            )
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(!alert.requireAcknowledge)
+            .setOngoing(alert.requireAcknowledge)
+            .setSound(null)
+            .setDefaults(0)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(
+                ("emergency_${alert.id}").hashCode(),
                 builder.build()
             )
         }

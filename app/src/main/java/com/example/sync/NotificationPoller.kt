@@ -2,13 +2,13 @@ package com.example.sync
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.webkit.CookieManager
-import com.example.BuildConfig
 import com.example.data.StorePreferencesRepository
 import com.example.location.OnDemandGpsCapturer
 import com.example.model.AlertAudioMode
 import com.example.model.AlertDeliveryMode
+import com.example.model.EmergencyAlert
+import com.example.model.EmergencyDeliveryType
 import com.example.model.GpsUploadTrigger
 import com.example.model.NotificationEventType
 import com.example.model.PortalConfig
@@ -22,7 +22,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 data class PollSyncResult(
     val success: Boolean,
@@ -30,6 +29,7 @@ data class PollSyncResult(
     val shouldAutoRefreshTasks: Boolean,
     val gpsRequestFulfilled: Boolean = false,
     val deviceDisconnected: Boolean = false,
+    val rebootTriggered: Boolean = false,
     val statusMessage: String
 )
 
@@ -40,7 +40,10 @@ class NotificationPoller(
     private val httpClient: OkHttpClient
         get() = NetworkClientProvider.getClient(context)
 
-    suspend fun pollOnce(showSystemNotifications: Boolean = true): PollSyncResult = withContext(Dispatchers.IO) {
+    suspend fun pollOnce(
+        showSystemNotifications: Boolean = true,
+        isBackground: Boolean = false
+    ): PollSyncResult = withContext(Dispatchers.IO) {
         val config = repository.getConfigSnapshot()
         if (!config.isCustomStoreBound || config.notificationApiUrl.isBlank()) {
             return@withContext PollSyncResult(
@@ -54,7 +57,7 @@ class NotificationPoller(
         val lastSyncMillis = repository.getLastSyncTimeMillis()
         val deviceId = repository.getOrCreateUniqueDeviceId()
 
-        val requestUrl = buildPollUrl(config, lastVersion, lastSyncMillis)
+        val requestUrl = buildPollUrl(config, deviceId, lastVersion, lastSyncMillis)
         val cookie = runCatching { CookieManager.getInstance().getCookie(config.baseUrl) }
             .getOrNull().orEmpty()
             .ifBlank { repository.getSessionCookie() }
@@ -62,7 +65,13 @@ class NotificationPoller(
         val requestBuilder = Request.Builder()
             .url(requestUrl)
             .header("Accept", "application/json")
-        DeviceTelemetryHelper.buildRequestHeaders(context, deviceId).forEach { (k, v) ->
+        DeviceTelemetryHelper.buildRequestHeaders(
+            context = context,
+            deviceId = deviceId,
+            configVersion = config.remoteControl.configVersion,
+            userId = config.userId,
+            userRole = config.userRole.key
+        ).forEach { (k, v) ->
             requestBuilder.header(k, v)
         }
         if (cookie.isNotBlank()) {
@@ -155,9 +164,17 @@ class NotificationPoller(
                     )
                 }
 
-                // If server bundles inline app_config inside notifications.php, apply it immediately
+                // Parse inline app_config OR top-level notification_settings / remote_commands / maintenance / branding
                 val boundRoot = config.boundStoreUrl.trim().trimEnd('/')
-                val bundledConfig = if (rootObj.has("app_config") || rootObj.has("config")) {
+                val hasInlineSettings = rootObj.has("app_config") ||
+                    rootObj.has("config") ||
+                    rootObj.has("notification_settings") ||
+                    rootObj.has("remote_commands") ||
+                    rootObj.has("maintenance") ||
+                    rootObj.has("reboot_token") ||
+                    rootObj.has("branding")
+
+                val bundledConfig = if (hasInlineSettings) {
                     RemoteConfigSyncer.parseRemoteControlSettings(
                         sourceObj = rootObj,
                         fallbackBaseUrl = config.baseUrl,
@@ -165,7 +182,8 @@ class NotificationPoller(
                         fallbackTasksUrl = config.tasksUrl,
                         fallbackPrimaryLabel = config.effectiveStoreDisplayName,
                         includeDefaultIsp = !config.isCustomStoreBound,
-                        boundStoreRootUrl = boundRoot
+                        boundStoreRootUrl = boundRoot,
+                        previousSettings = config.remoteControl
                     )
                 } else {
                     null
@@ -197,6 +215,21 @@ class NotificationPoller(
                     config
                 }
                 val remoteControl = latestConfig.remoteControl
+
+                // Process dedicated emergency_alerts array or single emergency_alert object
+                RemoteConfigSyncer.processEmergencyAlertsFromJson(
+                    rootObj = rootObj,
+                    config = latestConfig,
+                    context = context,
+                    repository = repository
+                )
+
+                val rebootTriggered = DeviceCommandManager.processRemoteCommandsIfNeeded(
+                    context = context,
+                    repository = repository,
+                    config = latestConfig,
+                    isBackground = isBackground
+                )
 
                 var gpsFulfilled = RemoteConfigSyncer.handleRemoteGpsRequestObject(
                     sourceObj = rootObj,
@@ -239,6 +272,43 @@ class NotificationPoller(
                         continue
                     }
 
+                    // Handle emergency alerts embedded directly inside notifications[]
+                    if (notif.type == NotificationEventType.EMERGENCY_ALERT || notif.isEmergency) {
+                        if (!repository.isEmergencyAcknowledged(notif.id)) {
+                            val emgAlert = EmergencyAlert(
+                                id = notif.id,
+                                title = notif.title,
+                                message = notif.message,
+                                voiceText = notif.voiceText,
+                                deliveryType = notif.emergencyDeliveryType
+                                    ?: EmergencyDeliveryType.FULL_SCREEN_SOUND_VOICE,
+                                bypassSilent = notif.bypassSilent,
+                                requireAcknowledge = notif.requireAcknowledge,
+                                senderName = notif.actorName.ifBlank { "Admin Panel" },
+                                panelId = notif.panelId.ifBlank { latestConfig.panelId },
+                                targetRole = notif.targetRole,
+                                targetUserIds = notif.targetUserId.split(",", "|")
+                                    .map { it.trim() }.filter { it.isNotBlank() },
+                                targetUrl = notif.targetUrl,
+                                timestampMillis = notif.timestampMillis
+                            )
+                            val isNew = repository.recordIncomingNotification(notif, deduplicate = true)
+                            repository.savePendingEmergencyAlert(emgAlert)
+                            DeviceCommandManager.publishActiveEmergencyAlert(emgAlert)
+                            if (isNew) {
+                                newCount++
+                                if (showSystemNotifications) {
+                                    NotificationHelper.showEmergencyNotification(
+                                        context = context,
+                                        alert = emgAlert,
+                                        voiceLanguage = remoteControl.voiceLanguage
+                                    )
+                                }
+                            }
+                        }
+                        continue
+                    }
+
                     if (remoteControl.allowedEventTypes.isNotEmpty() &&
                         notif.type.key.lowercase() !in remoteControl.allowedEventTypes
                     ) {
@@ -252,11 +322,15 @@ class NotificationPoller(
                             shouldRefresh = true
                         }
                         if (showSystemNotifications && (canDeliverAlerts || (notif.type.isTaskEvent && remoteControl.notificationsEnabled))) {
+                            val resolvedAudioMode = NotificationPolicyResolver.resolveForNotification(
+                                notification = notif,
+                                config = latestConfig
+                            )
                             NotificationHelper.showNotification(
                                 context = context,
                                 notification = notif,
                                 deliveryMode = remoteControl.alertDeliveryMode,
-                                audioMode = notif.audioModeOverride ?: remoteControl.alertAudioMode,
+                                audioMode = resolvedAudioMode,
                                 silentModeBehavior = notif.silentModeBehaviorOverride ?: remoteControl.silentModeBehavior,
                                 voiceLanguage = remoteControl.voiceLanguage,
                                 currentRole = latestConfig.userRole
@@ -282,6 +356,7 @@ class NotificationPoller(
                     newNotificationsCount = newCount,
                     shouldAutoRefreshTasks = effectiveAutoRefresh,
                     gpsRequestFulfilled = gpsFulfilled,
+                    rebootTriggered = rebootTriggered,
                     statusMessage = statusMsg
                 )
             }
@@ -300,6 +375,7 @@ class NotificationPoller(
 
     private fun buildPollUrl(
         config: PortalConfig,
+        deviceId: String,
         lastTaskVersion: String,
         lastSyncMillis: Long
     ): String {
@@ -307,6 +383,9 @@ class NotificationPoller(
             .buildUpon()
             .appendQueryParameter("role", config.userRole.key)
             .apply {
+                if (deviceId.isNotBlank()) {
+                    appendQueryParameter("device_id", deviceId)
+                }
                 if (config.panelId.isNotBlank()) {
                     appendQueryParameter("panel_id", config.panelId)
                 }
@@ -334,7 +413,11 @@ class NotificationPoller(
         val type = NotificationEventType.fromKey(obj.optString("type"))
         val rawTitle = obj.optString("title").trim()
         val title = if (rawTitle.isBlank()) {
-            if (type == NotificationEventType.GPS_REQUEST) "GPS লোকেশন অনুরোধ" else return null
+            when (type) {
+                NotificationEventType.GPS_REQUEST -> "GPS লোকেশন অনুরোধ"
+                NotificationEventType.EMERGENCY_ALERT -> "ইমার্জেন্সি অ্যালার্ট"
+                else -> return null
+            }
         } else {
             rawTitle
         }
@@ -344,17 +427,19 @@ class NotificationPoller(
             NotificationEventType.TASK_ASSIGNED,
             NotificationEventType.TASK_UPDATED,
             NotificationEventType.TASK_COMPLETED -> config.tasksUrl
-            NotificationEventType.GPS_REQUEST, NotificationEventType.GENERAL -> config.baseUrl
+            NotificationEventType.EMERGENCY_ALERT,
+            NotificationEventType.GPS_REQUEST,
+            NotificationEventType.GENERAL -> config.baseUrl
         }
         val targetUrl = obj.optString("target_url").ifBlank { defaultTarget }
-        val rawTimestamp = obj.optLong("timestamp", System.currentTimeMillis())
+        val rawTimestamp = obj.optLong("timestamp", obj.optLong("created_at", System.currentTimeMillis()))
         val millis = if (rawTimestamp in 1L..9_999_999_999L) rawTimestamp * 1000L else rawTimestamp
 
         val itemRawAudioMode = obj.optString("audio_mode", "")
             .ifBlank { obj.optString("alert_audio_mode", "") }
             .trim()
-        val itemSoundFlag: Boolean? = if (obj.has("sound_enabled")) obj.optBoolean("sound_enabled", true) else null
-        val itemVoiceFlag: Boolean? = if (obj.has("voice_enabled")) obj.optBoolean("voice_enabled", true) else null
+        val itemSoundFlag: Boolean? = NotificationPolicyResolver.parseNullableStrictBoolean(obj, "sound_enabled")
+        val itemVoiceFlag: Boolean? = NotificationPolicyResolver.parseNullableStrictBoolean(obj, "voice_enabled")
         val itemAudioOverride = if (itemRawAudioMode.isNotBlank() || itemSoundFlag != null || itemVoiceFlag != null) {
             AlertAudioMode.fromKeyOrFlags(
                 raw = itemRawAudioMode,
@@ -371,12 +456,22 @@ class NotificationPoller(
             .takeIf { it.isNotBlank() }
             ?.let { SilentModeBehavior.fromKey(it) }
 
+        val isEmergency = type == NotificationEventType.EMERGENCY_ALERT ||
+            NotificationPolicyResolver.parseStrictBoolean(obj, "is_emergency", false)
+        val emergencyType = if (isEmergency) {
+            EmergencyDeliveryType.fromKey(
+                obj.optString("delivery_type", obj.optString("emergency_mode", "full_screen_sound_voice"))
+            )
+        } else {
+            null
+        }
+
         return StoreNotification(
             id = id,
-            type = type,
+            type = if (isEmergency) NotificationEventType.EMERGENCY_ALERT else type,
             title = title,
             message = message,
-            actorName = obj.optString("actor_name"),
+            actorName = obj.optString("actor_name", obj.optString("sender_name", "")),
             panelId = obj.optString("panel_id").trim(),
             targetRole = obj.optString("target_role", "all").lowercase(),
             targetUserId = obj.optString("target_user_id"),
@@ -385,7 +480,11 @@ class NotificationPoller(
             isRead = false,
             voiceText = voiceText,
             audioModeOverride = itemAudioOverride,
-            silentModeBehaviorOverride = itemSilentBehavior
+            silentModeBehaviorOverride = itemSilentBehavior,
+            isEmergency = isEmergency,
+            emergencyDeliveryType = emergencyType,
+            bypassSilent = NotificationPolicyResolver.parseStrictBoolean(obj, "bypass_silent", isEmergency),
+            requireAcknowledge = NotificationPolicyResolver.parseStrictBoolean(obj, "require_acknowledge", isEmergency)
         )
     }
 
@@ -415,8 +514,14 @@ class NotificationPoller(
             config.userRole.key.lowercase() in targetRoles
         if (!roleMatch) return false
 
-        return notif.targetUserId.isBlank() ||
+        val targetUsers = notif.targetUserId
+            .split(",", "|")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+
+        return targetUsers.isEmpty() ||
+            "all" in targetUsers ||
             config.userId.isBlank() ||
-            notif.targetUserId.equals(config.userId, ignoreCase = true)
+            config.userId.trim().lowercase() in targetUsers
     }
 }

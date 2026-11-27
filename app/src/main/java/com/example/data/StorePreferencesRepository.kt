@@ -17,26 +17,33 @@ import com.example.model.AppTab
 import com.example.model.DEFAULT_ATTENDANCE_URL
 import com.example.model.DEFAULT_BASE_URL
 import com.example.model.DEFAULT_CONFIG_API_URL
+import com.example.model.DEFAULT_DEVICE_ACK_API_URL
 import com.example.model.DEFAULT_GENERIC_PORTAL_URL
 import com.example.model.DEFAULT_LOCATION_API_URL
 import com.example.model.DEFAULT_NOTIFICATION_API_URL
 import com.example.model.DEFAULT_SYNC_GPS_API_URL
 import com.example.model.DEFAULT_TASKS_URL
+import com.example.model.EmergencyAlert
+import com.example.model.EmergencyDeliveryType
 import com.example.model.GpsCollectionMode
 import com.example.model.LocationSnapshot
 import com.example.model.NotificationEventType
 import com.example.model.PortalConfig
 import com.example.model.RemoteBottomTab
 import com.example.model.RemoteControlSettings
+import com.example.model.RemoteDisplayBranding
+import com.example.model.RemoteRebootMode
 import com.example.model.RemoteTopTab
 import com.example.model.SilentModeBehavior
 import com.example.model.StoreBrandingUpdate
 import com.example.model.StoreNotification
 import com.example.model.TaskRefreshMode
 import com.example.model.UserRole
+import com.example.model.VoiceScheduleSettings
 import com.example.model.defaultBottomTabs
 import com.example.model.defaultTopTabs
 import com.example.sync.DeviceTelemetryHelper
+import com.example.sync.NotificationPolicyResolver
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -58,6 +65,7 @@ class StorePreferencesRepository(private val context: Context) {
         val LOCATION_API_URL = stringPreferencesKey("location_api_url")
         val SYNC_GPS_API_URL = stringPreferencesKey("sync_gps_api_url")
         val CONFIG_API_URL = stringPreferencesKey("config_api_url")
+        val DEVICE_ACK_API_URL = stringPreferencesKey("device_ack_api_url")
         val IS_BOUND = booleanPreferencesKey("is_bound")
         val BOUND_STORE_URL = stringPreferencesKey("bound_store_url")
         val STORE_CODE = stringPreferencesKey("store_code")
@@ -65,6 +73,13 @@ class StorePreferencesRepository(private val context: Context) {
         val APP_TITLE = stringPreferencesKey("app_title")
         val LOGO_URL = stringPreferencesKey("logo_url")
         val THEME_COLOR_HEX = stringPreferencesKey("theme_color_hex")
+        val STORE_TAGLINE = stringPreferencesKey("store_tagline")
+        val PROVIDER_NAME = stringPreferencesKey("provider_name")
+        val PROVIDER_TAG = stringPreferencesKey("provider_tag")
+        val CONTACT_PHONE = stringPreferencesKey("contact_phone")
+        val WEBSITE_URL = stringPreferencesKey("website_url")
+        val WELCOME_BANNER = stringPreferencesKey("welcome_banner")
+        val DASHBOARD_SUBTITLE = stringPreferencesKey("dashboard_subtitle")
         val DEVICE_UUID = stringPreferencesKey("device_uuid")
         val PANEL_ID = stringPreferencesKey("panel_id")
         val USER_ROLE = stringPreferencesKey("user_role")
@@ -78,6 +93,10 @@ class StorePreferencesRepository(private val context: Context) {
         val REMOTE_CONTROL_JSON = stringPreferencesKey("remote_control_json")
         val NOTIFICATIONS_JSON = stringPreferencesKey("notifications_json")
         val SEEN_EVENT_IDS = stringSetPreferencesKey("seen_event_ids")
+        val LAST_APPLIED_REBOOT_TOKEN = stringPreferencesKey("last_applied_reboot_token")
+        val LAST_APPLIED_CACHE_TOKEN = stringPreferencesKey("last_applied_cache_token")
+        val ACKNOWLEDGED_EMERGENCY_IDS = stringSetPreferencesKey("acknowledged_emergency_ids")
+        val PENDING_EMERGENCY_JSON = stringPreferencesKey("pending_emergency_json")
         val LAST_TASK_VERSION = stringPreferencesKey("last_task_version")
         val LAST_SYNC_TIME = longPreferencesKey("last_sync_time")
         val LAST_SYNC_STATUS = stringPreferencesKey("last_sync_status")
@@ -102,9 +121,19 @@ class StorePreferencesRepository(private val context: Context) {
         val legacyTab = AppTab.fromRoute(prefs[Keys.PREVIOUS_TAB])
         val storedTabId = prefs[Keys.PREVIOUS_TAB_ID]?.takeIf { it.isNotBlank() } ?: legacyTab.route
 
+        val displayBranding = RemoteDisplayBranding(
+            storeTagline = prefs[Keys.STORE_TAGLINE].orEmpty(),
+            providerName = prefs[Keys.PROVIDER_NAME].orEmpty(),
+            providerTag = prefs[Keys.PROVIDER_TAG].orEmpty(),
+            contactPhone = prefs[Keys.CONTACT_PHONE].orEmpty(),
+            websiteUrl = prefs[Keys.WEBSITE_URL].orEmpty(),
+            welcomeBanner = prefs[Keys.WELCOME_BANNER].orEmpty(),
+            dashboardSubtitle = prefs[Keys.DASHBOARD_SUBTITLE].orEmpty()
+        )
+
         if (!isBound) {
             // Unbound startup: NEVER auto-connect to any store's API/GPS/notifications.
-            // Only display the default generic portal login page.
+            // Preserve any cached branding info (or default Bangla Store info when blank).
             return@map PortalConfig(
                 isBound = false,
                 baseUrl = DEFAULT_GENERIC_PORTAL_URL,
@@ -114,12 +143,14 @@ class StorePreferencesRepository(private val context: Context) {
                 locationApiUrl = "",
                 syncGpsApiUrl = "",
                 configApiUrl = "",
+                deviceAckApiUrl = "",
                 boundStoreUrl = "",
                 storeCode = "",
-                storeName = "",
-                appTitle = "",
-                logoUrl = "",
-                themeColorHex = "",
+                storeName = prefs[Keys.STORE_NAME].orEmpty(),
+                appTitle = prefs[Keys.APP_TITLE].orEmpty(),
+                logoUrl = prefs[Keys.LOGO_URL].orEmpty(),
+                themeColorHex = prefs[Keys.THEME_COLOR_HEX].orEmpty(),
+                displayBranding = displayBranding,
                 panelId = "",
                 userRole = UserRole.fromKey(prefs[Keys.USER_ROLE]),
                 userId = "",
@@ -155,6 +186,7 @@ class StorePreferencesRepository(private val context: Context) {
         val fallbackLocApi = "$boundStore/api/location.php"
         val fallbackSyncGpsApi = "$boundStore/api/sync_gps.php"
         val fallbackConfigApi = "$boundStore/api/app_config.php"
+        val fallbackDeviceAckApi = "$boundStore/api/device_ack.php"
 
         val storeDisplayName = prefs[Keys.APP_TITLE].orEmpty().ifBlank {
             prefs[Keys.STORE_NAME].orEmpty().ifBlank { "বাংলা স্টোর" }
@@ -181,12 +213,15 @@ class StorePreferencesRepository(private val context: Context) {
                 ?: fallbackSyncGpsApi,
             configApiUrl = prefs[Keys.CONFIG_API_URL]?.ifBlank { fallbackConfigApi }
                 ?: fallbackConfigApi,
+            deviceAckApiUrl = prefs[Keys.DEVICE_ACK_API_URL]?.ifBlank { fallbackDeviceAckApi }
+                ?: fallbackDeviceAckApi,
             boundStoreUrl = boundStore,
             storeCode = prefs[Keys.STORE_CODE].orEmpty(),
             storeName = prefs[Keys.STORE_NAME].orEmpty(),
             appTitle = prefs[Keys.APP_TITLE].orEmpty(),
             logoUrl = prefs[Keys.LOGO_URL].orEmpty(),
             themeColorHex = prefs[Keys.THEME_COLOR_HEX].orEmpty(),
+            displayBranding = displayBranding,
             panelId = prefs[Keys.PANEL_ID].orEmpty(),
             userRole = UserRole.fromKey(prefs[Keys.USER_ROLE]),
             userId = prefs[Keys.USER_ID].orEmpty(),
@@ -299,16 +334,26 @@ class StorePreferencesRepository(private val context: Context) {
             urlOverrides["config_api_url"]?.let {
                 prefs[Keys.CONFIG_API_URL] = sanitizeHttpsUrl(it, DEFAULT_CONFIG_API_URL)
             }
+            urlOverrides["device_ack_api_url"]?.let {
+                prefs[Keys.DEVICE_ACK_API_URL] = sanitizeHttpsUrl(it, DEFAULT_DEVICE_ACK_API_URL)
+            }
             if (brandingUpdate != null) {
                 brandingUpdate.storeCode?.takeIf { it.isNotBlank() }?.let { prefs[Keys.STORE_CODE] = it.trim() }
                 brandingUpdate.storeName?.takeIf { it.isNotBlank() }?.let { prefs[Keys.STORE_NAME] = it.trim() }
                 brandingUpdate.appTitle?.takeIf { it.isNotBlank() }?.let { prefs[Keys.APP_TITLE] = it.trim() }
-                brandingUpdate.logoUrl?.takeIf { it.isNotBlank() }?.let {
-                    prefs[Keys.LOGO_URL] = sanitizeHttpsUrl(it, "")
+                brandingUpdate.logoUrl?.let { rawLogo ->
+                    prefs[Keys.LOGO_URL] = if (rawLogo.isBlank()) "" else sanitizeHttpsUrl(rawLogo, "")
                 }
                 brandingUpdate.themeColorHex?.takeIf { it.isNotBlank() }?.let {
                     prefs[Keys.THEME_COLOR_HEX] = it.trim()
                 }
+                brandingUpdate.storeTagline?.let { prefs[Keys.STORE_TAGLINE] = it.trim() }
+                brandingUpdate.providerName?.let { prefs[Keys.PROVIDER_NAME] = it.trim() }
+                brandingUpdate.providerTag?.let { prefs[Keys.PROVIDER_TAG] = it.trim() }
+                brandingUpdate.contactPhone?.let { prefs[Keys.CONTACT_PHONE] = it.trim() }
+                brandingUpdate.websiteUrl?.let { prefs[Keys.WEBSITE_URL] = it.trim() }
+                brandingUpdate.welcomeBanner?.let { prefs[Keys.WELCOME_BANNER] = it.trim() }
+                brandingUpdate.dashboardSubtitle?.let { prefs[Keys.DASHBOARD_SUBTITLE] = it.trim() }
             }
         }
     }
@@ -756,6 +801,106 @@ class StorePreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun getLastAppliedRebootToken(): String {
+        return context.banglaStoreDataStore.data.first()[Keys.LAST_APPLIED_REBOOT_TOKEN].orEmpty()
+    }
+
+    suspend fun setLastAppliedRebootToken(token: String) {
+        context.banglaStoreDataStore.edit { prefs ->
+            prefs[Keys.LAST_APPLIED_REBOOT_TOKEN] = token.trim()
+        }
+    }
+
+    suspend fun getLastAppliedCacheToken(): String {
+        return context.banglaStoreDataStore.data.first()[Keys.LAST_APPLIED_CACHE_TOKEN].orEmpty()
+    }
+
+    suspend fun setLastAppliedCacheToken(token: String) {
+        context.banglaStoreDataStore.edit { prefs ->
+            prefs[Keys.LAST_APPLIED_CACHE_TOKEN] = token.trim()
+        }
+    }
+
+    suspend fun isEmergencyAcknowledged(alertId: String): Boolean {
+        val clean = alertId.trim()
+        if (clean.isBlank()) return true
+        return clean in (context.banglaStoreDataStore.data.first()[Keys.ACKNOWLEDGED_EMERGENCY_IDS] ?: emptySet())
+    }
+
+    suspend fun markEmergencyAcknowledged(alertId: String) {
+        val clean = alertId.trim()
+        if (clean.isBlank()) return
+        context.banglaStoreDataStore.edit { prefs ->
+            val current = prefs[Keys.ACKNOWLEDGED_EMERGENCY_IDS]?.toMutableSet() ?: mutableSetOf()
+            current.add(clean)
+            prefs[Keys.ACKNOWLEDGED_EMERGENCY_IDS] = if (current.size > 150) {
+                current.toList().takeLast(120).toSet()
+            } else {
+                current
+            }
+            val pendingRaw = prefs[Keys.PENDING_EMERGENCY_JSON]
+            val pendingObj = pendingRaw?.takeIf { it.isNotBlank() }?.let {
+                runCatching { JSONObject(it) }.getOrNull()
+            }
+            if (pendingObj?.optString("id") == clean) {
+                prefs[Keys.PENDING_EMERGENCY_JSON] = ""
+            }
+        }
+    }
+
+    suspend fun savePendingEmergencyAlert(alert: EmergencyAlert?) {
+        context.banglaStoreDataStore.edit { prefs ->
+            if (alert == null) {
+                prefs[Keys.PENDING_EMERGENCY_JSON] = ""
+                return@edit
+            }
+            val obj = JSONObject().apply {
+                put("id", alert.id)
+                put("title", alert.title)
+                put("message", alert.message)
+                put("voice_text", alert.voiceText)
+                put("delivery_type", alert.deliveryType.key)
+                put("bypass_silent", alert.bypassSilent)
+                put("require_acknowledge", alert.requireAcknowledge)
+                put("sender_name", alert.senderName)
+                put("panel_id", alert.panelId)
+                put("target_role", alert.targetRole)
+                put("target_user_ids", JSONArray(alert.targetUserIds))
+                put("target_url", alert.targetUrl)
+                put("timestamp", alert.timestampMillis)
+            }
+            prefs[Keys.PENDING_EMERGENCY_JSON] = obj.toString()
+        }
+    }
+
+    suspend fun getPendingEmergencyAlert(): EmergencyAlert? {
+        val prefs = context.banglaStoreDataStore.data.first()
+        val raw = prefs[Keys.PENDING_EMERGENCY_JSON].orEmpty()
+        if (raw.isBlank()) return null
+        val acked = prefs[Keys.ACKNOWLEDGED_EMERGENCY_IDS] ?: emptySet()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val id = obj.optString("id").trim()
+            if (id.isBlank() || id in acked) return null
+            EmergencyAlert(
+                id = id,
+                title = obj.optString("title", "ইমার্জেন্সি অ্যালার্ট"),
+                message = obj.optString("message", ""),
+                voiceText = obj.optString("voice_text", ""),
+                deliveryType = EmergencyDeliveryType.fromKey(obj.optString("delivery_type")),
+                bypassSilent = NotificationPolicyResolver.parseStrictBoolean(obj, "bypass_silent", true),
+                requireAcknowledge = NotificationPolicyResolver.parseStrictBoolean(obj, "require_acknowledge", true),
+                senderName = obj.optString("sender_name", "Admin Panel"),
+                panelId = obj.optString("panel_id", ""),
+                targetRole = obj.optString("target_role", "all"),
+                targetUserIds = jsonArrayToList(obj.optJSONArray("target_user_ids")),
+                targetUrl = obj.optString("target_url", ""),
+                timestampMillis = obj.optLong("timestamp", System.currentTimeMillis()),
+                isAcknowledged = false
+            )
+        }.getOrNull()
+    }
+
     private fun sanitizeHttpsUrl(raw: String, fallback: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return fallback
@@ -899,36 +1044,64 @@ class StorePreferencesRepository(private val context: Context) {
                 defaultBottom
             }
 
+            val schedObj = obj.optJSONObject("voice_schedule")
+            val voiceSchedule = VoiceScheduleSettings(
+                enabled = NotificationPolicyResolver.parseStrictBoolean(schedObj, "enabled", false),
+                startTime = schedObj?.optString("start_time", "09:00").orEmpty().ifBlank { "09:00" },
+                endTime = schedObj?.optString("end_time", "22:00").orEmpty().ifBlank { "22:00" },
+                timezone = schedObj?.optString("timezone", "Asia/Dhaka").orEmpty().ifBlank { "Asia/Dhaka" }
+            )
+
+            val userOverridesMap = parseAudioOverridesMap(obj.optJSONObject("user_audio_overrides"))
+            val roleOverridesMap = parseAudioOverridesMap(obj.optJSONObject("role_audio_overrides"))
+
+            val parsedSoundEnabled = NotificationPolicyResolver.parseStrictBoolean(obj, "sound_enabled", true)
+            val parsedVoiceEnabled = NotificationPolicyResolver.parseStrictBoolean(obj, "voice_enabled", true)
+
             RemoteControlSettings(
                 configVersion = obj.optString("config_version", ""),
                 panelName = obj.optString("panel_name", ""),
                 topTabs = topTabs,
                 bottomTabs = bottomTabs,
-                notificationsEnabled = obj.optBoolean("notifications_enabled", true),
+                notificationsEnabled = NotificationPolicyResolver.parseStrictBoolean(obj, "notifications_enabled", true),
                 alertDeliveryMode = AlertDeliveryMode.fromKey(obj.optString("alert_delivery_mode", "popup_sound")),
                 alertAudioMode = AlertAudioMode.fromKeyOrFlags(
                     raw = obj.optString("alert_audio_mode", obj.optString("audio_mode", "")),
-                    soundEnabled = if (obj.has("sound_enabled")) obj.optBoolean("sound_enabled", true) else null,
-                    voiceEnabled = if (obj.has("voice_enabled")) obj.optBoolean("voice_enabled", true) else null
+                    soundEnabled = NotificationPolicyResolver.parseNullableStrictBoolean(obj, "sound_enabled"),
+                    voiceEnabled = NotificationPolicyResolver.parseNullableStrictBoolean(obj, "voice_enabled")
                 ),
+                soundEnabled = parsedSoundEnabled,
+                voiceEnabled = parsedVoiceEnabled,
+                voiceSchedule = voiceSchedule,
+                userAudioOverrides = userOverridesMap,
+                roleAudioOverrides = roleOverridesMap,
+                voiceAllowedUserIds = jsonArrayToList(obj.optJSONArray("voice_allowed_user_ids")),
+                voiceBlockedUserIds = jsonArrayToList(obj.optJSONArray("voice_blocked_user_ids")),
                 silentModeBehavior = SilentModeBehavior.fromKey(
                     obj.optString("silent_mode_behavior", "vibrate_and_sound")
                 ),
                 voiceLanguage = obj.optString("voice_language", "bn-BD").ifBlank { "bn-BD" },
                 syncIntervalSeconds = obj.optInt("sync_interval_seconds", 30).coerceIn(10, 3600),
-                backgroundSyncEnabled = obj.optBoolean("background_sync_enabled", true),
+                backgroundSyncEnabled = NotificationPolicyResolver.parseStrictBoolean(obj, "background_sync_enabled", true),
                 allowedEventTypes = jsonArrayToList(obj.optJSONArray("allowed_event_types")),
-                gpsEnabled = obj.optBoolean("gps_enabled", true),
+                gpsEnabled = NotificationPolicyResolver.parseStrictBoolean(obj, "gps_enabled", true),
                 gpsMode = GpsCollectionMode.fromKey(obj.optString("gps_mode", "on_demand_or_hourly")),
                 gpsIntervalSeconds = obj.optInt("gps_interval_seconds", 3600).coerceIn(10, 86400),
                 gpsMinDistanceMeters = obj.optDouble("gps_min_distance_meters", 10.0)
                     .toFloat()
                     .coerceIn(0f, 5000f),
-                gpsBackgroundEnabled = obj.optBoolean("gps_background_enabled", true),
-                taskAutoRefreshEnabled = obj.optBoolean("task_auto_refresh_enabled", true),
+                gpsBackgroundEnabled = NotificationPolicyResolver.parseStrictBoolean(obj, "gps_background_enabled", true),
+                taskAutoRefreshEnabled = NotificationPolicyResolver.parseStrictBoolean(obj, "task_auto_refresh_enabled", true),
                 taskRefreshMode = TaskRefreshMode.fromKey(obj.optString("task_refresh_mode", "version_and_events")),
                 refreshCooldownSeconds = obj.optInt("refresh_cooldown_seconds", 20).coerceIn(5, 3600),
-                refreshOnlyOnTabs = jsonArrayToList(obj.optJSONArray("refresh_only_on_tabs"))
+                refreshOnlyOnTabs = jsonArrayToList(obj.optJSONArray("refresh_only_on_tabs")),
+                rebootToken = obj.optString("reboot_token", ""),
+                rebootMode = RemoteRebootMode.fromKey(obj.optString("reboot_mode", "soft_keep_login")),
+                rebootMessage = obj.optString("reboot_message", ""),
+                clearCacheToken = obj.optString("clear_cache_token", ""),
+                maintenanceEnabled = NotificationPolicyResolver.parseStrictBoolean(obj, "maintenance_enabled", false),
+                maintenanceTitle = obj.optString("maintenance_title", ""),
+                maintenanceMessage = obj.optString("maintenance_message", "")
             )
         }.getOrDefault(RemoteControlSettings(topTabs = defaultTop, bottomTabs = defaultBottom))
     }
@@ -940,6 +1113,31 @@ class StorePreferencesRepository(private val context: Context) {
             put("notifications_enabled", settings.notificationsEnabled)
             put("alert_delivery_mode", settings.alertDeliveryMode.key)
             put("alert_audio_mode", settings.alertAudioMode.key)
+            put("sound_enabled", settings.soundEnabled)
+            put("voice_enabled", settings.voiceEnabled)
+            put(
+                "voice_schedule",
+                JSONObject().apply {
+                    put("enabled", settings.voiceSchedule.enabled)
+                    put("start_time", settings.voiceSchedule.startTime)
+                    put("end_time", settings.voiceSchedule.endTime)
+                    put("timezone", settings.voiceSchedule.timezone)
+                }
+            )
+            put(
+                "user_audio_overrides",
+                JSONObject().apply {
+                    settings.userAudioOverrides.forEach { (k, v) -> put(k, v.key) }
+                }
+            )
+            put(
+                "role_audio_overrides",
+                JSONObject().apply {
+                    settings.roleAudioOverrides.forEach { (k, v) -> put(k, v.key) }
+                }
+            )
+            put("voice_allowed_user_ids", JSONArray(settings.voiceAllowedUserIds))
+            put("voice_blocked_user_ids", JSONArray(settings.voiceBlockedUserIds))
             put("silent_mode_behavior", settings.silentModeBehavior.key)
             put("voice_language", settings.voiceLanguage)
             put("sync_interval_seconds", settings.syncIntervalSeconds)
@@ -954,6 +1152,13 @@ class StorePreferencesRepository(private val context: Context) {
             put("task_refresh_mode", settings.taskRefreshMode.key)
             put("refresh_cooldown_seconds", settings.refreshCooldownSeconds)
             put("refresh_only_on_tabs", JSONArray(settings.refreshOnlyOnTabs))
+            put("reboot_token", settings.rebootToken)
+            put("reboot_mode", settings.rebootMode.key)
+            put("reboot_message", settings.rebootMessage)
+            put("clear_cache_token", settings.clearCacheToken)
+            put("maintenance_enabled", settings.maintenanceEnabled)
+            put("maintenance_title", settings.maintenanceTitle)
+            put("maintenance_message", settings.maintenanceMessage)
 
             val topArr = JSONArray()
             settings.topTabs.forEach { tab ->
@@ -988,6 +1193,28 @@ class StorePreferencesRepository(private val context: Context) {
             put("bottom_tabs", bottomArr)
         }
         return obj.toString()
+    }
+
+    private fun parseAudioOverridesMap(obj: JSONObject?): Map<String, AlertAudioMode> {
+        if (obj == null) return emptyMap()
+        val result = mutableMapOf<String, AlertAudioMode>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next().trim().lowercase()
+            if (k.isBlank()) continue
+            val rawVal = obj.opt(k)
+            val mode = when (rawVal) {
+                is String -> AlertAudioMode.fromKeyOrFlags(rawVal)
+                is JSONObject -> AlertAudioMode.fromKeyOrFlags(
+                    raw = rawVal.optString("audio_mode", rawVal.optString("mode", "")),
+                    soundEnabled = NotificationPolicyResolver.parseNullableStrictBoolean(rawVal, "sound_enabled"),
+                    voiceEnabled = NotificationPolicyResolver.parseNullableStrictBoolean(rawVal, "voice_enabled")
+                )
+                else -> null
+            }
+            if (mode != null) result[k] = mode
+        }
+        return result
     }
 
     private fun jsonArrayToList(array: JSONArray?): List<String> {

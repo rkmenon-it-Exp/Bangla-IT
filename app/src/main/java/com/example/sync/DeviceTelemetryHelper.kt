@@ -43,7 +43,13 @@ object DeviceTelemetryHelper {
         return if (level >= 0 && scale > 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else -1
     }
 
-    fun buildRequestHeaders(context: Context, deviceId: String): Map<String, String> {
+    fun buildRequestHeaders(
+        context: Context,
+        deviceId: String,
+        configVersion: String = "",
+        userId: String = "",
+        userRole: String = ""
+    ): Map<String, String> {
         val resolvedId = deviceId.ifBlank { getDeviceId(context) }
         val battery = getBatteryLevel(context)
         return buildMap {
@@ -52,6 +58,9 @@ object DeviceTelemetryHelper {
             put("X-OS-Version", getOsVersion())
             put("X-App-Version", getAppVersion())
             if (battery in 0..100) put("X-Battery-Level", battery.toString())
+            if (configVersion.isNotBlank()) put("X-Config-Version", configVersion)
+            if (userId.isNotBlank()) put("X-User-Id", userId)
+            if (userRole.isNotBlank()) put("X-User-Role", userRole)
         }
     }
 }

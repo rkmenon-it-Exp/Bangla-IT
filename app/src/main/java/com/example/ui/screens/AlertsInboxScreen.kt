@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonPinCircle
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -237,6 +238,7 @@ private fun NotificationCard(
         NotificationEventType.TASK_ASSIGNED -> Icons.Rounded.AssignmentInd
         NotificationEventType.TASK_UPDATED -> Icons.Rounded.Sync
         NotificationEventType.TASK_COMPLETED -> Icons.Rounded.CheckCircle
+        NotificationEventType.EMERGENCY_ALERT -> Icons.Rounded.WarningAmber
         NotificationEventType.GPS_REQUEST, NotificationEventType.GENERAL -> Icons.Rounded.NotificationsActive
     }
     val badgeContainerColor = when (notification.type) {
@@ -244,6 +246,7 @@ private fun NotificationCard(
         NotificationEventType.TASK_ASSIGNED -> MaterialTheme.colorScheme.tertiaryContainer
         NotificationEventType.TASK_UPDATED -> MaterialTheme.colorScheme.secondaryContainer
         NotificationEventType.TASK_COMPLETED -> MaterialTheme.colorScheme.secondaryContainer
+        NotificationEventType.EMERGENCY_ALERT -> MaterialTheme.colorScheme.errorContainer
         NotificationEventType.GPS_REQUEST, NotificationEventType.GENERAL -> MaterialTheme.colorScheme.surfaceVariant
     }
     val badgeContentColor = when (notification.type) {
@@ -251,6 +254,7 @@ private fun NotificationCard(
         NotificationEventType.TASK_ASSIGNED -> MaterialTheme.colorScheme.onTertiaryContainer
         NotificationEventType.TASK_UPDATED -> MaterialTheme.colorScheme.onSecondaryContainer
         NotificationEventType.TASK_COMPLETED -> MaterialTheme.colorScheme.onSecondaryContainer
+        NotificationEventType.EMERGENCY_ALERT -> MaterialTheme.colorScheme.onErrorContainer
         NotificationEventType.GPS_REQUEST, NotificationEventType.GENERAL -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 

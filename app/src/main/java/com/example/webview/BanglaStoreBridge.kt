@@ -2,6 +2,8 @@ package com.example.webview
 
 import android.os.Build
 import android.webkit.JavascriptInterface
+import com.example.model.EmergencyAlert
+import com.example.model.EmergencyDeliveryType
 import com.example.model.LocationSnapshot
 import com.example.model.NotificationEventType
 import com.example.model.StoreNotification
@@ -14,6 +16,8 @@ class BanglaStoreBridge(
     private val onLogoutDetectedCallback: () -> Unit,
     private val onPageReadyCallback: (String, Boolean) -> Unit,
     private val onIncomingEventCallback: (StoreNotification, Boolean) -> Unit,
+    private val onEmergencyAlertCallback: (EmergencyAlert) -> Unit = {},
+    private val onRemoteRebootCallback: (String) -> Unit = {},
     private val onRefreshRequestedCallback: (String?) -> Unit,
     private val onGpsRequestedCallback: (String) -> Unit = {},
     private val onDeviceDisconnectedCallback: (String) -> Unit = {},
@@ -195,11 +199,59 @@ class BanglaStoreBridge(
         onDeviceDisconnectedCallback(cleanReason)
     }
 
+    @JavascriptInterface
+    fun onEmergencyAlert(
+        alertId: String?,
+        title: String?,
+        message: String?,
+        deliveryType: String?,
+        voiceText: String?,
+        senderName: String?
+    ) {
+        val cleanTitle = title?.trim().orEmpty().ifBlank { "ইমার্জেন্সি অ্যালার্ট" }
+        val cleanMsg = message?.trim().orEmpty().ifBlank { cleanTitle }
+        val alert = EmergencyAlert(
+            id = alertId?.trim().orEmpty().ifBlank { "emg_js_${System.currentTimeMillis()}" },
+            title = cleanTitle,
+            message = cleanMsg,
+            voiceText = voiceText?.trim().orEmpty(),
+            deliveryType = EmergencyDeliveryType.fromKey(deliveryType),
+            bypassSilent = true,
+            requireAcknowledge = true,
+            senderName = senderName?.trim().orEmpty().ifBlank { "Admin Panel" },
+            timestampMillis = System.currentTimeMillis()
+        )
+        onEmergencyAlertCallback(alert)
+    }
+
+    @JavascriptInterface
+    fun onRemoteRebootRequested(message: String?) {
+        onRemoteRebootCallback(
+            message?.trim().orEmpty().ifBlank { "প্যানেল থেকে নতুন সেটিংস আপডেট ও রিবুট হচ্ছে..." }
+        )
+    }
+
     companion object {
         const val BRIDGE_NAME = "BanglaStoreBridge"
 
         val AUTO_HOOK_JS = """
             (function() {
+                try {
+                    if (window.BanglaStoreBridge) {
+                        window.BanglaStoreApp = window.BanglaStoreBridge;
+                        window.__BANGLA_STORE_NATIVE_APP__ = true;
+                        window.__BANGLA_STORE_NATIVE_AUDIO__ = true;
+                    }
+                    // Prevent WebView browser speechSynthesis from speaking when Admin Panel
+                    // turned off voice or assigned push-only mode; native Android strictly owns TTS.
+                    if (window.speechSynthesis && !window.__banglaStoreTtsGuarded) {
+                        window.__banglaStoreTtsGuarded = true;
+                        try {
+                            window.speechSynthesis.cancel();
+                            window.speechSynthesis.speak = function() { /* Managed by BanglaStore native app */ };
+                        } catch (e) {}
+                    }
+                } catch (e) {}
                 function isLoginFormEl(form) {
                     if (!form) return false;
                     var passInputs = form.querySelectorAll('input[type="password"]');
@@ -325,6 +377,17 @@ class BanglaStoreBridge(
                             window.BanglaStoreBridge.onGpsRequested(p.requestId || p.request_id || '');
                         } else if (d.event === 'device_disconnected' || d.event === 'force_reset' || d.event === 'unlink_device') {
                             window.BanglaStoreBridge.onDeviceDisconnected(p.message || p.reason || '');
+                        } else if (d.event === 'emergency_alert' || d.event === 'emergency') {
+                            window.BanglaStoreBridge.onEmergencyAlert(
+                                p.id || p.alert_id || '',
+                                p.title || '',
+                                p.message || p.body || '',
+                                p.delivery_type || p.mode || 'full_screen_sound_voice',
+                                p.voice_text || '',
+                                p.sender_name || ''
+                            );
+                        } else if (d.event === 'remote_reboot' || d.event === 'force_reboot') {
+                            window.BanglaStoreBridge.onRemoteRebootRequested(p.message || '');
                         }
                     });
                 } catch (err) {}

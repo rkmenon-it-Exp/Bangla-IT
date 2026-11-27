@@ -69,7 +69,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
 import com.example.R
+import com.example.model.PortalConfig
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -89,12 +91,30 @@ private val MutedMint = Color(0xFFCBD5E1)
 
 @Composable
 fun UnboundWelcomeScreen(
+    config: PortalConfig = PortalConfig(),
     onOpenUrlBinding: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val branding = config.displayBranding
+    val displayTitle = config.appTitle.ifBlank { config.storeName.ifBlank { "Bangla Store" } }
+    val displayTagline = branding.storeTagline.ifBlank { "A Store Management Soft" }
+    val displayProvider = branding.providerName.ifBlank { "Provider: Khan Soft" }
+    val displayProviderTag = branding.providerTag.ifBlank { "Man In Technology" }
+    val displayPhone = branding.contactPhone.ifBlank { "01707559559" }
+    val displayWeb = branding.websiteUrl.ifBlank { "Rkmenon.com" }
+    val displayBanner = branding.welcomeBanner.ifBlank {
+        "এই সফটওয়্যারটি ব্যবহার করতে আপনার স্টোরের অ্যাডমিন প্যানেলের সাথে কানেক্ট করুন। সংযোগ ছাড়া কোনো ফিচার ব্যবহার করা যাবে না।"
+    }
+    val resolvedWebUri = if (displayWeb.startsWith("http://", ignoreCase = true) ||
+        displayWeb.startsWith("https://", ignoreCase = true)
+    ) {
+        displayWeb
+    } else {
+        "https://$displayWeb"
+    }
 
     Box(
         modifier = modifier
@@ -186,7 +206,7 @@ fun UnboundWelcomeScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        // Brand Logo (tappable to open Store Setup)
+                        // Brand Logo (dynamically loaded from Admin Panel if configured, else bundled logo)
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -209,14 +229,35 @@ fun UnboundWelcomeScreen(
                                 .padding(6.dp)
                                 .testTag("top_store_logo_button")
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_bangla_store_fg),
-                                contentDescription = "Bangla Store Logo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(20.dp))
-                            )
+                            if (config.logoUrl.isNotBlank()) {
+                                SubcomposeAsyncImage(
+                                    model = config.logoUrl,
+                                    contentDescription = "$displayTitle Logo",
+                                    contentScale = ContentScale.Crop,
+                                    error = {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.ic_bangla_store_fg),
+                                            contentDescription = "$displayTitle Logo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(20.dp))
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(20.dp))
+                                )
+                            } else {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_bangla_store_fg),
+                                    contentDescription = "$displayTitle Logo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(20.dp))
+                                )
+                            }
                         }
 
                         // Brand Name & Primary Tag
@@ -225,7 +266,7 @@ fun UnboundWelcomeScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "Bangla Store",
+                                text = displayTitle,
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = SoftWhite,
@@ -238,7 +279,7 @@ fun UnboundWelcomeScreen(
                                 border = BorderStroke(1.dp, AuroraEmerald.copy(alpha = 0.45f))
                             ) {
                                 Text(
-                                    text = "A Store Management Soft",
+                                    text = displayTagline,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = AccentMint,
                                     fontWeight = FontWeight.SemiBold,
@@ -284,13 +325,13 @@ fun UnboundWelcomeScreen(
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Provider: Khan Soft",
+                                            text = displayProvider,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = SoftWhite
                                         )
                                         Text(
-                                            text = "Man In Technology",
+                                            text = displayProviderTag,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = AuroraGold,
                                             fontWeight = FontWeight.Medium
@@ -304,13 +345,13 @@ fun UnboundWelcomeScreen(
                                 CompanyContactRow(
                                     icon = Icons.Rounded.Call,
                                     label = "Contact",
-                                    value = "01707559559",
+                                    value = displayPhone,
                                     actionLabel = "কল করুন",
                                     testTag = "welcome_contact_phone_row",
                                     onClick = {
                                         runCatching {
                                             context.startActivity(
-                                                Intent(Intent.ACTION_DIAL, Uri.parse("tel:01707559559"))
+                                                Intent(Intent.ACTION_DIAL, Uri.parse("tel:$displayPhone"))
                                             )
                                         }
                                     }
@@ -320,13 +361,13 @@ fun UnboundWelcomeScreen(
                                 CompanyContactRow(
                                     icon = Icons.Rounded.Language,
                                     label = "Web",
-                                    value = "Rkmenon.com",
+                                    value = displayWeb,
                                     actionLabel = "ভিজিট",
                                     testTag = "welcome_contact_web_row",
                                     onClick = {
                                         runCatching {
                                             context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://rkmenon.com"))
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(resolvedWebUri))
                                             )
                                         }
                                     }
@@ -334,9 +375,9 @@ fun UnboundWelcomeScreen(
                             }
                         }
 
-                        // Access Restriction Notice
+                        // Access Restriction / Welcome Notice
                         Text(
-                            text = "এই সফটওয়্যারটি ব্যবহার করতে আপনার স্টোরের অ্যাডমিন প্যানেলের সাথে কানেক্ট করুন। সংযোগ ছাড়া কোনো ফিচার ব্যবহার করা যাবে না।",
+                            text = displayBanner,
                             style = MaterialTheme.typography.bodySmall,
                             color = MutedMint,
                             textAlign = TextAlign.Center,

@@ -10,6 +10,7 @@ import android.os.Build
 import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil.Coil
 import com.example.BuildConfig
 import com.example.data.StorePreferencesRepository
 import com.example.location.LocationPermissionHelper
@@ -21,12 +22,15 @@ import com.example.model.AlertFilter
 import com.example.model.AppTab
 import com.example.model.AppWorkspace
 import com.example.model.DEFAULT_GENERIC_PORTAL_URL
+import com.example.model.EmergencyAlert
+import com.example.model.EmergencyDeliveryType
 import com.example.model.GpsCollectionMode
 import com.example.model.GpsUploadTrigger
 import com.example.model.LocationSnapshot
 import com.example.model.NotificationEventType
 import com.example.model.PortalConfig
 import com.example.model.RemoteBottomTab
+import com.example.model.RemoteRebootMode
 import com.example.model.RemoteTopTab
 import com.example.model.ShopBindingUiState
 import com.example.model.StoreNotification
@@ -34,7 +38,9 @@ import com.example.model.TaskRefreshMode
 import com.example.model.defaultBottomTabs
 import com.example.model.defaultTopTabs
 import com.example.notifications.NotificationHelper
+import com.example.notifications.TaskAlertAudioPlayer
 import com.example.sync.AppUpdateChecker
+import com.example.sync.DeviceCommandManager
 import com.example.sync.DeviceDisconnectManager
 import com.example.sync.DeviceTelemetryHelper
 import com.example.sync.ImmediateSyncWorker
@@ -42,9 +48,11 @@ import com.example.sync.NetworkClientProvider
 import com.example.sync.NetworkMonitor
 import com.example.sync.NetworkSnapshot
 import com.example.sync.NetworkSwitchReason
+import com.example.sync.NotificationPolicyResolver
 import com.example.sync.NotificationPoller
 import com.example.sync.NotificationSyncWorker
 import com.example.sync.RemoteConfigSyncer
+import com.example.sync.RemoteRebootSignal
 import com.example.sync.ShopHandshakeManager
 import com.example.sync.ShopHandshakeResult
 import com.example.webview.BanglaStoreBridge
@@ -76,6 +84,7 @@ sealed interface WebViewCommand {
     ) : WebViewCommand
     data object Reload : WebViewCommand
     data object GoBack : WebViewCommand
+    data object ClearCache : WebViewCommand
 }
 
 data class SecondaryWebState(
@@ -207,6 +216,19 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
     val remoteDisconnectEvents: SharedFlow<String> = DeviceDisconnectManager.disconnectEvents
+
+    val activeEmergencyAlert: StateFlow<EmergencyAlert?> = DeviceCommandManager.activeEmergencyAlert
+
+    private val _isAcknowledgingEmergency = MutableStateFlow(false)
+    val isAcknowledgingEmergency: StateFlow<Boolean> = _isAcknowledgingEmergency.asStateFlow()
+
+    private val _activeRebootSignal = MutableStateFlow<RemoteRebootSignal?>(null)
+    val activeRebootSignal: StateFlow<RemoteRebootSignal?> = _activeRebootSignal.asStateFlow()
+
+    private val _isCheckingMaintenance = MutableStateFlow(false)
+    val isCheckingMaintenance: StateFlow<Boolean> = _isCheckingMaintenance.asStateFlow()
+
+    private var lastForegroundConfigSyncMillis = 0L
 
     private data class WebAggregate(
         val selectedWorkspaceId: String,
@@ -438,6 +460,7 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
                         NotificationEventType.TASK_ASSIGNED,
                         NotificationEventType.TASK_UPDATED,
                         NotificationEventType.TASK_COMPLETED -> config.tasksUrl
+                        NotificationEventType.EMERGENCY_ALERT,
                         NotificationEventType.GPS_REQUEST,
                         NotificationEventType.GENERAL -> config.baseUrl
                     }
@@ -455,11 +478,15 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
                         finalNotif.type.isTaskEvent
                     )
                 if (isNew && canDeliver) {
+                    val effectiveAudioMode = NotificationPolicyResolver.resolveForNotification(
+                        config = config,
+                        notification = finalNotif
+                    )
                     NotificationHelper.showNotification(
                         context = getApplication(),
                         notification = finalNotif,
                         deliveryMode = remoteControl.alertDeliveryMode,
-                        audioMode = finalNotif.audioModeOverride ?: remoteControl.alertAudioMode,
+                        audioMode = effectiveAudioMode,
                         silentModeBehavior = finalNotif.silentModeBehaviorOverride ?: remoteControl.silentModeBehavior,
                         voiceLanguage = remoteControl.voiceLanguage,
                         currentRole = config.userRole
@@ -472,6 +499,56 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
                         message = "টাস্ক আপডেট হয়েছে — টাস্ক পেজ অটো-রিফ্রেশ করা হচ্ছে"
                     )
                 }
+            }
+        },
+        onEmergencyAlertCallback = { rawAlert ->
+            viewModelScope.launch {
+                val config = repository.getConfigSnapshot()
+                if (!config.isCustomStoreBound) return@launch
+                val alert = rawAlert.copy(
+                    panelId = rawAlert.panelId.ifBlank { config.panelId },
+                    targetUrl = rawAlert.targetUrl.ifBlank { config.baseUrl }
+                )
+                if (!NotificationPolicyResolver.isEmergencyAlertForCurrentUser(alert, config)) {
+                    return@launch
+                }
+                if (repository.isEmergencyAcknowledged(alert.id)) {
+                    return@launch
+                }
+                repository.recordIncomingNotification(
+                    StoreNotification(
+                        id = alert.id,
+                        type = NotificationEventType.EMERGENCY_ALERT,
+                        title = alert.title,
+                        message = alert.message,
+                        voiceText = alert.voiceText,
+                        targetUrl = alert.targetUrl.ifBlank { config.baseUrl },
+                        panelId = alert.panelId,
+                        targetRole = alert.targetRole,
+                        timestampMillis = alert.timestampMillis
+                    ),
+                    deduplicate = true
+                )
+                repository.savePendingEmergencyAlert(alert)
+                if (alert.deliveryType == EmergencyDeliveryType.FULL_SCREEN_SOUND_VOICE || alert.requireAcknowledge) {
+                    DeviceCommandManager.publishActiveEmergencyAlert(alert)
+                }
+                NotificationHelper.showEmergencyNotification(
+                    context = getApplication(),
+                    alert = alert,
+                    voiceLanguage = config.remoteControl.voiceLanguage
+                )
+            }
+        },
+        onRemoteRebootCallback = { message ->
+            viewModelScope.launch {
+                val cfg = repository.getConfigSnapshot()
+                if (!cfg.isCustomStoreBound) return@launch
+                _activeRebootSignal.value = RemoteRebootSignal(
+                    rebootToken = "js_${System.currentTimeMillis()}",
+                    rebootMode = RemoteRebootMode.SOFT_KEEP_LOGIN,
+                    message = message.ifBlank { "অ্যাডমিন প্যানেল থেকে অ্যাপ রিবুট করা হচ্ছে..." }
+                )
             }
         },
         onRefreshRequestedCallback = { targetUrl ->
@@ -526,7 +603,14 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun buildWebViewHeaders(): Map<String, String> {
-        return DeviceTelemetryHelper.buildRequestHeaders(getApplication(), currentDeviceId())
+        val cfg = uiState.value.config
+        return DeviceTelemetryHelper.buildRequestHeaders(
+            context = getApplication(),
+            deviceId = currentDeviceId(),
+            configVersion = cfg.remoteControl.configVersion,
+            userId = cfg.userId,
+            userRole = cfg.userRole.key
+        )
     }
 
     private fun buildDeviceInfoJson(): String {
@@ -716,7 +800,15 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
             if (LocationPermissionHelper.hasForegroundLocationPermission(application)) {
                 repository.ensureAndGetGpsScheduleAnchorTime()
             }
-            remoteConfigSyncer.syncConfig()
+            // Restore any unacknowledged emergency alert persisted while the app was closed
+            repository.getPendingEmergencyAlert()?.let { pendingAlert ->
+                if (!repository.isEmergencyAcknowledged(pendingAlert.id)) {
+                    DeviceCommandManager.publishActiveEmergencyAlert(pendingAlert)
+                } else {
+                    repository.savePendingEmergencyAlert(null)
+                }
+            }
+            remoteConfigSyncer.syncConfig(isBackground = false)
             val config = repository.getConfigSnapshot()
             NotificationSyncWorker.schedulePeriodicSync(
                 getApplication(),
@@ -730,8 +822,93 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
             delay(3000)
             AppUpdateChecker.checkForUpdate(getApplication(), triggerNotification = true)
         }
+        observeRemoteCommands()
         observeNetworkRecovery()
         startForegroundSyncLoop()
+    }
+
+    private fun observeRemoteCommands() {
+        viewModelScope.launch {
+            DeviceCommandManager.rebootSignals.collect { signal ->
+                _activeRebootSignal.value = signal
+            }
+        }
+        viewModelScope.launch {
+            DeviceCommandManager.cacheClearSignals.collect {
+                val appCtx = getApplication<Application>()
+                runCatching {
+                    val loader = Coil.imageLoader(appCtx)
+                    loader.memoryCache?.clear()
+                    loader.diskCache?.clear()
+                }
+                offlinePageCache.clearAll()
+                _cachedPages.value = emptyList()
+                _webViewCommands.tryEmit(WebViewCommand.ClearCache)
+                _secondaryWebStates.value.keys.forEach { wsId ->
+                    getOrCreateSecondaryCommandFlow(wsId).tryEmit(WebViewCommand.ClearCache)
+                }
+                _snackbarMessages.tryEmit("অ্যাডমিন প্যানেলের নির্দেশে অ্যাপ ক্যাশ পরিষ্কার ও রিফ্রেশ করা হয়েছে")
+            }
+        }
+    }
+
+    fun consumeRebootSignal() {
+        _activeRebootSignal.value = null
+    }
+
+    fun acknowledgeEmergencyAlert() {
+        val alert = DeviceCommandManager.activeEmergencyAlert.value ?: return
+        if (_isAcknowledgingEmergency.value) return
+        viewModelScope.launch {
+            _isAcknowledgingEmergency.value = true
+            TaskAlertAudioPlayer.stopCurrentAudio()
+            val sent = DeviceCommandManager.acknowledgeEmergencyAlert(
+                context = getApplication(),
+                repository = repository,
+                alert = alert
+            )
+            _isAcknowledgingEmergency.value = false
+            _snackbarMessages.tryEmit(
+                if (sent) {
+                    "জরুরি বার্তা নিশ্চিত করা হয়েছে (অ্যাডমিন প্যানেলে পাঠানো হয়েছে)"
+                } else {
+                    "জরুরি বার্তা নিশ্চিত করা হয়েছে"
+                }
+            )
+        }
+    }
+
+    fun replayEmergencyAudio() {
+        val alert = DeviceCommandManager.activeEmergencyAlert.value ?: return
+        val voiceLang = uiState.value.config.remoteControl.voiceLanguage
+        TaskAlertAudioPlayer.playEmergencyAudio(
+            context = getApplication(),
+            alert = alert,
+            voiceLanguage = voiceLang,
+            forceReplay = true
+        )
+    }
+
+    fun checkMaintenanceCleared() {
+        if (_isCheckingMaintenance.value) return
+        viewModelScope.launch {
+            _isCheckingMaintenance.value = true
+            val online = networkMonitor.refreshNow()
+            if (!online) {
+                _isCheckingMaintenance.value = false
+                _snackbarMessages.tryEmit("ইন্টারনেট সংযোগ নেই — অনলাইন হলে পুনরায় চেষ্টা করুন")
+                return@launch
+            }
+            remoteConfigSyncer.syncConfig(isBackground = false)
+            val cfg = repository.getConfigSnapshot()
+            _isCheckingMaintenance.value = false
+            if (!cfg.remoteControl.maintenanceEnabled) {
+                _snackbarMessages.tryEmit("মেইনটেন্যান্স শেষ হয়েছে — সিস্টেম চালু হয়েছে")
+                reloadActiveWorkspace()
+            } else {
+                _snackbarMessages.tryEmit("মেইনটেন্যান্স এখনো চলমান রয়েছে")
+            }
+        }
     }
 
     private fun syncGpsWorkersAndService(config: PortalConfig) {
@@ -930,6 +1107,20 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
                     forceHardReload = true
                 )
             )
+        }
+        val now = System.currentTimeMillis()
+        if (isNowOnline && now - lastForegroundConfigSyncMillis >= 8_000L) {
+            lastForegroundConfigSyncMillis = now
+            viewModelScope.launch {
+                val cfg = repository.getConfigSnapshot()
+                if (cfg.isCustomStoreBound) {
+                    remoteConfigSyncer.syncConfig(isBackground = false)
+                    val pending = repository.getPendingEmergencyAlert()
+                    if (pending != null && !repository.isEmergencyAcknowledged(pending.id)) {
+                        DeviceCommandManager.publishActiveEmergencyAlert(pending)
+                    }
+                }
+            }
         }
     }
 
@@ -1349,6 +1540,7 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
                 NotificationEventType.TASK_ASSIGNED,
                 NotificationEventType.TASK_UPDATED,
                 NotificationEventType.TASK_COMPLETED -> AppTab.TASKS.route
+                NotificationEventType.EMERGENCY_ALERT,
                 NotificationEventType.GPS_REQUEST,
                 NotificationEventType.GENERAL -> AppTab.PORTAL.route
             }
@@ -1383,7 +1575,16 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
         val targetUrl = intent.getStringExtra(NotificationHelper.EXTRA_TARGET_URL)
         val notifId = intent.getStringExtra(NotificationHelper.EXTRA_NOTIFICATION_ID)
         val eventType = intent.getStringExtra(NotificationHelper.EXTRA_EVENT_TYPE)
+        val emergencyId = intent.getStringExtra(NotificationHelper.EXTRA_EMERGENCY_ID)
 
+        if (!emergencyId.isNullOrBlank()) {
+            viewModelScope.launch {
+                val pending = repository.getPendingEmergencyAlert()
+                if (pending != null && !repository.isEmergencyAcknowledged(pending.id)) {
+                    DeviceCommandManager.publishActiveEmergencyAlert(pending)
+                }
+            }
+        }
         if (!notifId.isNullOrBlank()) {
             viewModelScope.launch {
                 repository.markRead(notifId)
@@ -1398,6 +1599,7 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
                 NotificationEventType.TASK_ASSIGNED,
                 NotificationEventType.TASK_UPDATED,
                 NotificationEventType.TASK_COMPLETED -> AppTab.TASKS.route
+                NotificationEventType.EMERGENCY_ALERT,
                 NotificationEventType.GPS_REQUEST,
                 NotificationEventType.GENERAL -> AppTab.PORTAL.route
             }

@@ -15,6 +15,8 @@ import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.example.model.AlertAudioMode
+import com.example.model.EmergencyAlert
+import com.example.model.EmergencyDeliveryType
 import com.example.model.NotificationEventType
 import com.example.model.SilentModeBehavior
 import com.example.model.StoreNotification
@@ -22,9 +24,9 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Plays Admin-Panel-controlled notification audio (Sound Only, Voice Only, or Sound + Voice)
- * and enforces Admin-Panel-controlled Silent Mode Behavior (Vibrate Only, Sound Only, or
- * Vibrate + Sound) both when the app is open and when closed (background WorkManager sync).
+ * Plays Admin-Panel-controlled notification audio (Sound Only, Voice Only, Sound + Voice,
+ * Push Only) and Emergency Alert audio (Push Only, Voice Only, or Full-Screen Alarm + Voice),
+ * enforcing Admin-Panel-controlled Silent Mode Behavior both when open and closed.
  */
 object TaskAlertAudioPlayer {
 
@@ -45,7 +47,7 @@ object TaskAlertAudioPlayer {
         silentModeBehavior: SilentModeBehavior = SilentModeBehavior.VIBRATE_AND_SOUND,
         voiceLanguage: String = "bn-BD"
     ) {
-        if (audioMode == AlertAudioMode.MUTE) return
+        if (audioMode == AlertAudioMode.MUTE || audioMode == AlertAudioMode.PUSH_ONLY) return
 
         val appCtx = context.applicationContext
         val now = System.currentTimeMillis()
@@ -92,6 +94,124 @@ object TaskAlertAudioPlayer {
                 useAlarmStream = useAlarmStream,
                 delayMs = speechDelayMs
             )
+        }
+    }
+
+    fun playEmergencyAudio(
+        context: Context,
+        alert: EmergencyAlert,
+        voiceLanguage: String = "bn-BD",
+        forceReplay: Boolean = false
+    ) {
+        val appCtx = context.applicationContext
+        val now = System.currentTimeMillis()
+        val dedupeKey = "emergency_${alert.id}"
+        if (!forceReplay) {
+            val prev = recentAlertTimestamps[dedupeKey]
+            if (prev != null && (now - prev) < DEDUPE_WINDOW_MS) return
+            recentAlertTimestamps[dedupeKey] = now
+        }
+
+        val isPhoneSilent = isPhoneInSilentOrVibrateMode(appCtx)
+        val useAlarmStream = alert.bypassSilent || !isPhoneSilent
+
+        when (alert.deliveryType) {
+            EmergencyDeliveryType.PUSH_ONLY -> {
+                triggerEmergencyVibration(appCtx)
+                if (!isPhoneSilent || alert.bypassSilent) {
+                    playChime(appCtx, useAlarmStream = useAlarmStream)
+                }
+            }
+            EmergencyDeliveryType.VOICE_ONLY -> {
+                triggerEmergencyVibration(appCtx)
+                val speech = buildEmergencySpokenMessage(alert, voiceLanguage)
+                speakAlert(
+                    context = appCtx,
+                    spokenText = speech,
+                    voiceLanguage = voiceLanguage,
+                    useAlarmStream = useAlarmStream,
+                    delayMs = 100L
+                )
+            }
+            EmergencyDeliveryType.FULL_SCREEN_SOUND_VOICE -> {
+                triggerEmergencyVibration(appCtx)
+                playEmergencyTone(appCtx, useAlarmStream = useAlarmStream)
+                val speech = buildEmergencySpokenMessage(alert, voiceLanguage)
+                speakAlert(
+                    context = appCtx,
+                    spokenText = speech,
+                    voiceLanguage = voiceLanguage,
+                    useAlarmStream = useAlarmStream,
+                    delayMs = 850L
+                )
+            }
+        }
+    }
+
+    private fun buildEmergencySpokenMessage(
+        alert: EmergencyAlert,
+        voiceLanguage: String
+    ): String {
+        val explicit = alert.voiceText.trim()
+        if (explicit.isNotBlank()) return explicit.take(260)
+        val isEnglish = voiceLanguage.trim().lowercase().startsWith("en")
+        val prefix = if (isEnglish) "Emergency alert." else "জরুরি ইমার্জেন্সি অ্যালার্ট।"
+        val body = alert.message.trim().ifBlank { alert.title.trim() }.take(200)
+        return "$prefix ${alert.title.trim()}. $body".take(260)
+    }
+
+    private fun playEmergencyTone(context: Context, useAlarmStream: Boolean) {
+        runCatching {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                ?: return
+            val player = MediaPlayer()
+            val attrs = AudioAttributes.Builder()
+                .setUsage(
+                    if (useAlarmStream) AudioAttributes.USAGE_ALARM
+                    else AudioAttributes.USAGE_NOTIFICATION
+                )
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            player.setAudioAttributes(attrs)
+            player.setDataSource(context, uri)
+            player.isLooping = false
+            player.setOnPreparedListener { mp -> runCatching { mp.start() } }
+            player.setOnCompletionListener { mp ->
+                runCatching {
+                    mp.stop()
+                    mp.release()
+                }
+            }
+            player.setOnErrorListener { mp, _, _ ->
+                runCatching { mp.release() }
+                true
+            }
+            player.prepareAsync()
+            mainHandler.postDelayed({
+                runCatching {
+                    if (player.isPlaying) player.stop()
+                    player.release()
+                }
+            }, 2200L)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun triggerEmergencyVibration(context: Context) {
+        runCatching {
+            val pattern = longArrayOf(0L, 350L, 140L, 350L, 140L, 420L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    vibrator?.vibrate(pattern, -1)
+                }
+            }
         }
     }
 
@@ -172,6 +292,19 @@ object TaskAlertAudioPlayer {
         }
     }
 
+    @Volatile
+    private var activeTts: TextToSpeech? = null
+
+    fun stopCurrentAudio() {
+        mainHandler.post {
+            runCatching {
+                activeTts?.stop()
+                activeTts?.shutdown()
+            }
+            activeTts = null
+        }
+    }
+
     private fun speakAlert(
         context: Context,
         spokenText: String,
@@ -187,10 +320,14 @@ object TaskAlertAudioPlayer {
                     ttsRef?.stop()
                     ttsRef?.shutdown()
                 }
+                if (activeTts === ttsRef) {
+                    activeTts = null
+                }
             }
 
             ttsRef = TextToSpeech(context) { status ->
                 val engine = ttsRef ?: return@TextToSpeech
+                activeTts = engine
                 if (status != TextToSpeech.SUCCESS) {
                     runCatching { engine.shutdown() }
                     return@TextToSpeech

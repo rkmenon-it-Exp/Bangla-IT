@@ -560,6 +560,20 @@ fun PortalWebViewScreen(
                         webView.goBack()
                     }
                 }
+                WebViewCommand.ClearCache -> {
+                    runCatching {
+                        webView.clearCache(true)
+                        webView.clearFormData()
+                    }
+                    if (currentIsOnline) {
+                        webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        val activeUrl = webView.url.orEmpty()
+                        if (activeUrl.startsWith("http", ignoreCase = true)) {
+                            webView.stopLoading()
+                            webView.loadUrl(activeUrl, currentExtraHeadersProvider())
+                        }
+                    }
+                }
             }
         }
     }

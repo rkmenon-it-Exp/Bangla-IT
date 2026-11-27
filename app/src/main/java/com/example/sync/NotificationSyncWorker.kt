@@ -24,7 +24,7 @@ class NotificationSyncWorker(
         if (!initial.isCustomStoreBound) {
             return Result.success()
         }
-        RemoteConfigSyncer(applicationContext, repository).syncConfig()
+        RemoteConfigSyncer(applicationContext, repository).syncConfig(isBackground = true)
         val config = repository.getConfigSnapshot()
         if (!config.isCustomStoreBound ||
             !config.backgroundSyncEnabled ||
@@ -33,7 +33,7 @@ class NotificationSyncWorker(
             return Result.success()
         }
         val poller = NotificationPoller(applicationContext, repository)
-        val outcome = poller.pollOnce(showSystemNotifications = true)
+        val outcome = poller.pollOnce(showSystemNotifications = true, isBackground = true)
         return if (outcome.success) Result.success() else Result.retry()
     }
 
