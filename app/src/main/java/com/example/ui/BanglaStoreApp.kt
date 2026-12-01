@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -139,6 +140,7 @@ fun BanglaStoreApp(
     val isAcknowledgingEmergency by viewModel.isAcknowledgingEmergency.collectAsStateWithLifecycle()
     val activeRebootSignal by viewModel.activeRebootSignal.collectAsStateWithLifecycle()
     val isCheckingMaintenance by viewModel.isCheckingMaintenance.collectAsStateWithLifecycle()
+    val gpsAutoEnableNonce by viewModel.gpsAutoEnableRequestNonce.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var askedInitialPermissions by remember { mutableStateOf(false) }
@@ -189,6 +191,46 @@ fun BanglaStoreApp(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.onPermissionsUpdated(allowBackgroundPrompt = true)
+    }
+
+    var isGpsResolutionInFlight by remember { mutableStateOf(false) }
+
+    val gpsAutoEnableLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        isGpsResolutionInFlight = false
+        viewModel.refreshDeviceAndPermissionState()
+        if (result.resultCode == Activity.RESULT_OK) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("GPS স্বয়ংক্রিয়ভাবে চালু হয়েছে")
+            }
+        }
+    }
+
+    fun triggerAutomaticGpsEnable(allowSettingsFallback: Boolean) {
+        if (isGpsResolutionInFlight) return
+        LocationPermissionHelper.requestAutomaticGpsEnable(
+            context = context,
+            onAlreadyEnabled = {
+                viewModel.refreshDeviceAndPermissionState()
+            },
+            onResolutionRequired = { intentSenderRequest ->
+                isGpsResolutionInFlight = true
+                runCatching {
+                    gpsAutoEnableLauncher.launch(intentSenderRequest)
+                }.onFailure {
+                    isGpsResolutionInFlight = false
+                    if (allowSettingsFallback) {
+                        LocationPermissionHelper.openLocationSettings(context)
+                    }
+                }
+            },
+            onFallbackToSettings = {
+                if (allowSettingsFallback) {
+                    LocationPermissionHelper.openLocationSettings(context)
+                }
+            }
+        )
     }
 
     // Only request GPS/Notification permissions once a store is actually bound
@@ -296,6 +338,24 @@ fun BanglaStoreApp(
         isMaintenanceActive ||
         activeEmergencyAlert != null ||
         activeRebootSignal != null
+
+    // Whenever GPS permission has already been granted and phone GPS is turned OFF,
+    // automatically trigger Google Play Services 1-tap in-app GPS enable dialog immediately!
+    LaunchedEffect(
+        isStoreBound,
+        gpsRequiredByPanel,
+        uiState.hasForegroundLocationPermission,
+        uiState.isDeviceGpsEnabled,
+        gpsAutoEnableNonce
+    ) {
+        if (isStoreBound &&
+            gpsRequiredByPanel &&
+            uiState.hasForegroundLocationPermission &&
+            !uiState.isDeviceGpsEnabled
+        ) {
+            triggerAutomaticGpsEnable(allowSettingsFallback = false)
+        }
+    }
 
     LaunchedEffect(isOverlayBlocking) {
         if (isOverlayBlocking) {
@@ -837,7 +897,7 @@ fun BanglaStoreApp(
                     LocationPermissionHelper.openAppDetailsSettings(context)
                 },
                 onOpenLocationSettings = {
-                    LocationPermissionHelper.openLocationSettings(context)
+                    triggerAutomaticGpsEnable(allowSettingsFallback = true)
                 },
                 onEnableAppGpsToggle = {
                     viewModel.toggleGpsTracking(true)

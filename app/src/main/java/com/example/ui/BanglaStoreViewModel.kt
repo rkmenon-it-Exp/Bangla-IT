@@ -228,6 +228,9 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
     private val _isCheckingMaintenance = MutableStateFlow(false)
     val isCheckingMaintenance: StateFlow<Boolean> = _isCheckingMaintenance.asStateFlow()
 
+    private val _gpsAutoEnableRequestNonce = MutableStateFlow(0)
+    val gpsAutoEnableRequestNonce: StateFlow<Int> = _gpsAutoEnableRequestNonce.asStateFlow()
+
     private var lastForegroundConfigSyncMillis = 0L
 
     private data class WebAggregate(
@@ -774,6 +777,13 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
 
     private val providerChangedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            val appCtx = getApplication<Application>()
+            val gpsNowOn = LocationPermissionHelper.isDeviceLocationEnabled(appCtx)
+            if (!gpsNowOn && LocationPermissionHelper.hasForegroundLocationPermission(appCtx)) {
+                if (!LocationPermissionHelper.trySilentGpsEnableIfPermitted(appCtx)) {
+                    _gpsAutoEnableRequestNonce.update { it + 1 }
+                }
+            }
             refreshDeviceAndPermissionState()
         }
     }
@@ -1143,13 +1153,26 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
         _isDeviceGpsEnabled.value = gpsHardwareOn
 
         viewModelScope.launch {
-            val config = repository.getConfigSnapshot()
+            var config = repository.getConfigSnapshot()
             if (!config.isCustomStoreBound) {
                 syncGpsWorkersAndService(config)
                 return@launch
             }
+            val gpsRequiredByPanel = config.remoteControl.gpsEnabled &&
+                config.remoteControl.gpsMode != GpsCollectionMode.OFF
+            // Once Location permission has been granted and panel requires GPS,
+            // automatically self-heal app-level GPS tracking back to ON.
+            if (fgLocGranted && gpsRequiredByPanel && !config.gpsTrackingEnabled) {
+                config = config.copy(gpsTrackingEnabled = true)
+                repository.saveConfig(config)
+            }
             if (fgLocGranted) {
                 repository.ensureAndGetGpsScheduleAnchorTime()
+            }
+            if (fgLocGranted && gpsRequiredByPanel && !gpsHardwareOn) {
+                if (LocationPermissionHelper.trySilentGpsEnableIfPermitted(ctx)) {
+                    _isDeviceGpsEnabled.value = true
+                }
             }
             syncGpsWorkersAndService(config)
             if (fgLocGranted &&
@@ -1164,6 +1187,10 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
                 _showBackgroundLocationDialog.value = true
             }
         }
+    }
+
+    fun requestGpsAutoEnablePrompt() {
+        _gpsAutoEnableRequestNonce.update { it + 1 }
     }
 
     fun promptBackgroundLocationNow() {
@@ -1423,9 +1450,24 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleGpsTracking(enabled: Boolean) {
         viewModelScope.launch {
-            val updated = repository.getConfigSnapshot().copy(gpsTrackingEnabled = enabled)
-            repository.saveConfig(updated)
             val ctx = getApplication<Application>()
+            val current = repository.getConfigSnapshot()
+            val gpsLockedByPanel = current.isCustomStoreBound &&
+                current.remoteControl.gpsEnabled &&
+                current.remoteControl.gpsMode != GpsCollectionMode.OFF &&
+                LocationPermissionHelper.hasForegroundLocationPermission(ctx)
+
+            if (!enabled && gpsLockedByPanel) {
+                if (!current.gpsTrackingEnabled) {
+                    repository.saveConfig(current.copy(gpsTrackingEnabled = true))
+                }
+                syncGpsWorkersAndService(current.copy(gpsTrackingEnabled = true))
+                _snackbarMessages.tryEmit("GPS অনুমতি দেওয়ার পর সফটওয়্যার নিজেই GPS সচল রাখে (অফ করা যাবে না)")
+                return@launch
+            }
+
+            val updated = current.copy(gpsTrackingEnabled = enabled)
+            repository.saveConfig(updated)
             syncGpsWorkersAndService(updated)
             if (enabled) {
                 if (!updated.remoteControl.gpsEnabled) {
@@ -1576,7 +1618,12 @@ class BanglaStoreViewModel(application: Application) : AndroidViewModel(applicat
         val notifId = intent.getStringExtra(NotificationHelper.EXTRA_NOTIFICATION_ID)
         val eventType = intent.getStringExtra(NotificationHelper.EXTRA_EVENT_TYPE)
         val emergencyId = intent.getStringExtra(NotificationHelper.EXTRA_EMERGENCY_ID)
+        val autoEnableGps = intent.getBooleanExtra(NotificationHelper.EXTRA_AUTO_ENABLE_GPS, false)
 
+        if (autoEnableGps) {
+            refreshDeviceAndPermissionState()
+            _gpsAutoEnableRequestNonce.update { it + 1 }
+        }
         if (!emergencyId.isNullOrBlank()) {
             viewModelScope.launch {
                 val pending = repository.getPendingEmergencyAlert()

@@ -40,6 +40,54 @@ object TaskAlertAudioPlayer {
         return audioManager != null && audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL
     }
 
+    /**
+     * Detects active cellular phone calls, incoming ringing, VoIP audio/video calls
+     * (WhatsApp, IMO, Messenger, Telegram, Zoom, Meet, etc.), or active voice recording/mic use
+     * using zero-permission Android AudioManager APIs.
+     */
+    fun isCallOrVoiceActive(context: Context): Boolean {
+        val audioManager = context.applicationContext
+            .getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return false
+
+        val mode = runCatching { audioManager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+        if (mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION ||
+            mode == AudioManager.MODE_RINGTONE
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (mode == AudioManager.MODE_CALL_SCREENING ||
+                mode == AudioManager.MODE_CALL_REDIRECT ||
+                mode == AudioManager.MODE_COMMUNICATION_REDIRECT
+            ) {
+                return true
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val hasCommunicationPlayback = runCatching {
+                audioManager.activePlaybackConfigurations.any { cfg ->
+                    val usage = cfg.audioAttributes.usage
+                    usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+                        usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING ||
+                        usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+                }
+            }.getOrDefault(false)
+            if (hasCommunicationPlayback) return true
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val hasActiveMicRecording = runCatching {
+                audioManager.activeRecordingConfigurations.isNotEmpty()
+            }.getOrDefault(false)
+            if (hasActiveMicRecording) return true
+        }
+
+        return false
+    }
+
     fun playAlertAudio(
         context: Context,
         notification: StoreNotification,
@@ -50,6 +98,13 @@ object TaskAlertAudioPlayer {
         if (audioMode == AlertAudioMode.MUTE || audioMode == AlertAudioMode.PUSH_ONLY) return
 
         val appCtx = context.applicationContext
+        // Strict Call & Voice Guard: NEVER play notification sound or TTS voice during any
+        // cellular call, WhatsApp/IMO/Messenger audio or video call, or active voice session.
+        if (isCallOrVoiceActive(appCtx)) {
+            stopCurrentAudio()
+            return
+        }
+
         val now = System.currentTimeMillis()
         val dedupeKey = notification.id.ifBlank { "${notification.type.key}_${notification.title}" }
         val prev = recentAlertTimestamps[dedupeKey]
@@ -104,6 +159,10 @@ object TaskAlertAudioPlayer {
         forceReplay: Boolean = false
     ) {
         val appCtx = context.applicationContext
+        if (!forceReplay && isCallOrVoiceActive(appCtx)) {
+            stopCurrentAudio()
+            return
+        }
         val now = System.currentTimeMillis()
         val dedupeKey = "emergency_${alert.id}"
         if (!forceReplay) {

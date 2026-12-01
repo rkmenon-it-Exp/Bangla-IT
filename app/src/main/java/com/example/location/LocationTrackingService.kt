@@ -61,9 +61,29 @@ class LocationTrackingService : Service() {
     private var activeIntervalSeconds: Int = 3600
     private var activeMinDistanceMeters: Float = 10f
     private var lastOfflineCollectMillis: Long = 0L
+    private var wasGpsHardwareOn: Boolean = true
 
     private val providerChangedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            val isNowOn = LocationPermissionHelper.isDeviceLocationEnabled(applicationContext)
+            if (!isNowOn) {
+                wasGpsHardwareOn = false
+                // If device has managed silent-enable grant, re-enable automatically
+                if (LocationPermissionHelper.trySilentGpsEnableIfPermitted(applicationContext)) {
+                    wasGpsHardwareOn = true
+                    if (isTrackingStarted) {
+                        runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
+                        startLocationUpdates(activeMode, activeIntervalSeconds, activeMinDistanceMeters)
+                    }
+                }
+            } else if (!wasGpsHardwareOn) {
+                wasGpsHardwareOn = true
+                // GPS came back ON -> immediately re-register location updates so tracking self-heals
+                if (isTrackingStarted) {
+                    runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
+                    startLocationUpdates(activeMode, activeIntervalSeconds, activeMinDistanceMeters)
+                }
+            }
             updateNotificationForProviderState()
         }
     }
@@ -88,6 +108,7 @@ class LocationTrackingService : Service() {
         remoteConfigSyncer = RemoteConfigSyncer(applicationContext, repository)
         networkMonitor = NetworkMonitor(applicationContext)
         wasOnline = networkMonitor.isOnline.value
+        wasGpsHardwareOn = LocationPermissionHelper.isDeviceLocationEnabled(applicationContext)
 
         runCatching {
             registerReceiver(

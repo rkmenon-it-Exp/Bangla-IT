@@ -43,6 +43,7 @@ object NotificationHelper {
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_EVENT_TYPE = "extra_event_type"
     const val EXTRA_EMERGENCY_ID = "extra_emergency_id"
+    const val EXTRA_AUTO_ENABLE_GPS = "extra_auto_enable_gps"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -224,6 +225,7 @@ object NotificationHelper {
         ensureChannels(context)
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_AUTO_ENABLE_GPS, true)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -235,11 +237,11 @@ object NotificationHelper {
         return NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setColor(0xFFC62828.toInt())
-            .setContentTitle("⚠️ GPS বন্ধ আছে — অন করুন")
-            .setContentText("GPS অন করা ছাড়া বাংলা স্টোর ব্যবহার করা যাবে না। এখনই লোকেশন অন করুন।")
+            .setContentTitle("⚠️ GPS বন্ধ আছে — ১ ট্যাপে অন করুন")
+            .setContentText("এখানে ট্যাপ করলেই বাংলা স্টোর নিজেই GPS অন করে নিবে।")
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("আপনার ফোনের GPS বন্ধ আছে। GPS অন করা ছাড়া বাংলা স্টোর সফটওয়্যার ব্যবহার করা যাবে না। অনুগ্রহ করে এখনই GPS অন করুন।")
+                    .bigText("আপনার ফোনের GPS বন্ধ আছে। এখানে ট্যাপ করলেই বাংলা স্টোর স্বয়ংক্রিয়ভাবে GPS চালু করে নিবে।")
             )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -277,13 +279,17 @@ object NotificationHelper {
         // - deliveryMode == SILENT or audioMode == MUTE -> silent (no chime, no voice, no vibration)
         // - SOUND_ONLY / VOICE_ONLY / SOUND_AND_VOICE -> TaskAlertAudioPlayer enforces both audioMode
         //   and silentModeBehavior (vibrate_only / sound_only / vibrate_and_sound when phone is Silent)
-        val effectiveAudioMode = if (deliveryMode == AlertDeliveryMode.SILENT) {
-            AlertAudioMode.PUSH_ONLY
-        } else {
-            audioMode
+        val isCallOrVoiceActive = TaskAlertAudioPlayer.isCallOrVoiceActive(context)
+        val effectiveAudioMode = when {
+            isCallOrVoiceActive -> AlertAudioMode.PUSH_ONLY
+            deliveryMode == AlertDeliveryMode.SILENT -> AlertAudioMode.PUSH_ONLY
+            else -> audioMode
         }
 
-        if (effectiveAudioMode != AlertAudioMode.MUTE && effectiveAudioMode != AlertAudioMode.PUSH_ONLY) {
+        if (!isCallOrVoiceActive &&
+            effectiveAudioMode != AlertAudioMode.MUTE &&
+            effectiveAudioMode != AlertAudioMode.PUSH_ONLY
+        ) {
             TaskAlertAudioPlayer.playAlertAudio(
                 context = context,
                 notification = notification,
@@ -296,11 +302,10 @@ object NotificationHelper {
         ensureChannels(context)
         if (!hasNotificationPermission(context)) return
 
-        // Use CHANNEL_SOUND_NO_VIBRATE (IMPORTANCE_HIGH, setSound(null), enableVibration(false))
-        // for active alerts so Android shows the heads-up visual banner cleanly while
-        // TaskAlertAudioPlayer strictly owns sound, voice, and vibration (preventing double chimes
-        // or unwanted vibration when Admin selects sound_only in phone Silent mode).
-        val channelId = if (effectiveAudioMode == AlertAudioMode.MUTE) {
+        // Use CHANNEL_SILENT_UPDATES when muted or during an active call/voice session,
+        // and CHANNEL_SOUND_NO_VIBRATE (setSound(null), enableVibration(false)) otherwise
+        // so TaskAlertAudioPlayer strictly owns sound, voice, and vibration.
+        val channelId = if (effectiveAudioMode == AlertAudioMode.MUTE || isCallOrVoiceActive) {
             CHANNEL_SILENT_UPDATES
         } else {
             CHANNEL_SOUND_NO_VIBRATE
@@ -335,13 +340,16 @@ object NotificationHelper {
             )
             .setPriority(
                 when {
-                    effectiveAudioMode == AlertAudioMode.MUTE -> NotificationCompat.PRIORITY_LOW
+                    effectiveAudioMode == AlertAudioMode.MUTE || isCallOrVoiceActive -> NotificationCompat.PRIORITY_LOW
                     isTaskAlert -> NotificationCompat.PRIORITY_MAX
                     else -> NotificationCompat.PRIORITY_HIGH
                 }
             )
 
-        if (effectiveAudioMode == AlertAudioMode.MUTE || effectiveAudioMode == AlertAudioMode.PUSH_ONLY) {
+        if (isCallOrVoiceActive ||
+            effectiveAudioMode == AlertAudioMode.MUTE ||
+            effectiveAudioMode == AlertAudioMode.PUSH_ONLY
+        ) {
             builder.setSilent(true)
         }
 
@@ -358,11 +366,14 @@ object NotificationHelper {
         alert: EmergencyAlert,
         voiceLanguage: String = "bn-BD"
     ) {
-        TaskAlertAudioPlayer.playEmergencyAudio(
-            context = context,
-            alert = alert,
-            voiceLanguage = voiceLanguage
-        )
+        val isCallOrVoiceActive = TaskAlertAudioPlayer.isCallOrVoiceActive(context)
+        if (!isCallOrVoiceActive) {
+            TaskAlertAudioPlayer.playEmergencyAudio(
+                context = context,
+                alert = alert,
+                voiceLanguage = voiceLanguage
+            )
+        }
 
         ensureChannels(context)
         if (!hasNotificationPermission(context)) return
@@ -383,7 +394,8 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_EMERGENCY_ALERTS)
+        val channelId = if (isCallOrVoiceActive) CHANNEL_SILENT_UPDATES else CHANNEL_EMERGENCY_ALERTS
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setColor(0xFFB91C1C.toInt())
             .setContentTitle("🚨 ${alert.title}")
@@ -399,7 +411,11 @@ object NotificationHelper {
             .setDefaults(0)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setPriority(if (isCallOrVoiceActive) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MAX)
+
+        if (isCallOrVoiceActive) {
+            builder.setSilent(true)
+        }
 
         runCatching {
             NotificationManagerCompat.from(context).notify(

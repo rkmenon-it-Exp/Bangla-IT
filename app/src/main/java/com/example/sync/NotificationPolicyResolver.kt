@@ -69,16 +69,13 @@ object NotificationPolicyResolver {
             ?: roleSpecificMode
             ?: remote.alertAudioMode
 
-        // 2. Enforce explicit master kill-switches when no item/user explicitly opted into voice/sound
-        //    NOTE: If master voiceEnabled == false and user wasn't explicitly overridden to voice,
-        //    voice MUST stay OFF! Even better: if userAudioOverrides didn't explicitly grant voice,
-        //    global voiceEnabled == false strips voice cleanly.
-        val hasExplicitUserVoiceGrant = userSpecificMode?.includesVoice == true
-        if (!remote.voiceEnabled && itemOverride == null && !hasExplicitUserVoiceGrant) {
+        // 2. Enforce Admin Panel master kill-switches strictly:
+        //    Whenever Admin Panel has Voice OFF (`voice_enabled = false`), NEVER play voice
+        //    even if a legacy notification item includes an `audio_mode` field.
+        if (!remote.voiceEnabled) {
             resolved = resolved.withoutVoice()
         }
-        val hasExplicitUserSoundGrant = userSpecificMode?.includesSound == true
-        if (!remote.soundEnabled && itemOverride == null && !hasExplicitUserSoundGrant) {
+        if (!remote.soundEnabled) {
             resolved = resolved.withoutSound()
         }
 

@@ -346,6 +346,10 @@ fun SettingsBottomSheet(
                     }
                 )
 
+                val isGpsLockedAutoOn = config.isCustomStoreBound &&
+                    remote.gpsEnabled &&
+                    remote.gpsMode != GpsCollectionMode.OFF &&
+                    hasForegroundLocationPermission
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -353,17 +357,22 @@ fun SettingsBottomSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "অলওয়েজ স্টাফ GPS ট্র্যাকিং",
+                            text = "অলওয়েজ স্টাফ GPS ট্র্যাকিং (অটো-অন)",
                             style = MaterialTheme.typography.bodyLarge
                         )
                         Text(
-                            text = "সফটওয়্যার বন্ধ থাকলেও ব্যাকগ্রাউন্ডে লোকেশন পাঠাবে (${config.userId.ifBlank { config.userRole.shortLabel }})",
+                            text = if (isGpsLockedAutoOn) {
+                                "অনুমতি দেওয়ার পর সফটওয়্যার নিজেই GPS সচল রাখে এবং অফ হলে সাথে সাথে পুনরায় চালু করে (${config.userId.ifBlank { config.userRole.shortLabel }})"
+                            } else {
+                                "সফটওয়্যার বন্ধ থাকলেও ব্যাকগ্রাউন্ডে লোকেশন পাঠাবে (${config.userId.ifBlank { config.userRole.shortLabel }})"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Switch(
-                        checked = config.gpsTrackingEnabled && remote.gpsEnabled,
+                        checked = if (isGpsLockedAutoOn) true else (config.gpsTrackingEnabled && remote.gpsEnabled),
+                        enabled = !isGpsLockedAutoOn,
                         onCheckedChange = onToggleGpsTracking,
                         modifier = Modifier.testTag("sheet_gps_tracking_switch")
                     )
